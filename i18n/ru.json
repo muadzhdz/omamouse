@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Звук",
+  "volume.click": "Клик · %1%",
+  "volume.scroll": "Прокрутка · %1%",
+  "button.preview": "Прослушать",
+  "tooltip.on": "OmaMouse вкл.",
+  "tooltip.off": "OmaMouse выкл.",
+  "error.permission": "Нужно правило uaccess",
+  "error.connecting": "Подключение…",
+  "error.starting": "Запуск…",
+  "error.nopacks": "Нет звуковых наборов",
+  "error.service": "Перезапустите оболочку",
+  "error.engine": "Ошибка звука: %1"
+}

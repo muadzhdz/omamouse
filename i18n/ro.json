@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Sunet",
+  "volume.click": "Clic · %1%",
+  "volume.scroll": "Derulare · %1%",
+  "button.preview": "Previzualizare",
+  "tooltip.on": "OmaMouse pornit",
+  "tooltip.off": "OmaMouse oprit",
+  "error.permission": "Necesită regulă uaccess",
+  "error.connecting": "Conectare…",
+  "error.starting": "Pornire…",
+  "error.nopacks": "Niciun pachet audio",
+  "error.service": "Reporniți shell-ul",
+  "error.engine": "Eroare audio: %1"
+}

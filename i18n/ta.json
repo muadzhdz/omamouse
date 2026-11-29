@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "ஒலி",
+  "volume.click": "கிளிக் · %1%",
+  "volume.scroll": "உருட்டல் · %1%",
+  "button.preview": "முன்னோட்டம்",
+  "tooltip.on": "OmaMouse இயக்கத்தில்",
+  "tooltip.off": "OmaMouse நிறுத்தப்பட்டது",
+  "error.permission": "uaccess விதி தேவை",
+  "error.connecting": "இணைக்கிறது…",
+  "error.starting": "தொடங்குகிறது…",
+  "error.nopacks": "ஒலித் தொகுப்புகள் இல்லை",
+  "error.service": "ஷெல்லை மறுதொடக்கம் செய்க",
+  "error.engine": "ஒலி பிழை: %1"
+}

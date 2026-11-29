@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Garsas",
+  "volume.click": "Paspaudimas · %1%",
+  "volume.scroll": "Slinkimas · %1%",
+  "button.preview": "Peržiūra",
+  "tooltip.on": "OmaMouse įjungta",
+  "tooltip.off": "OmaMouse išjungta",
+  "error.permission": "Reikalinga uaccess taisyklė",
+  "error.connecting": "Jungiamasi…",
+  "error.starting": "Paleidžiama…",
+  "error.nopacks": "Nėra garsų paketų",
+  "error.service": "Paleiskite apvalkalą iš naujo",
+  "error.engine": "Garso klaida: %1"
+}

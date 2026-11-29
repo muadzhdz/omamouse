@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Lyd",
+  "volume.click": "Klikk · %1%",
+  "volume.scroll": "Rulling · %1%",
+  "button.preview": "Forhåndsvisning",
+  "tooltip.on": "OmaMouse på",
+  "tooltip.off": "OmaMouse av",
+  "error.permission": "Krever uaccess-regel",
+  "error.connecting": "Kobler til…",
+  "error.starting": "Starter…",
+  "error.nopacks": "Ingen lydpakker",
+  "error.service": "Start skallet på nytt",
+  "error.engine": "Lydfeil: %1"
+}

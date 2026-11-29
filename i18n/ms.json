@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Bunyi",
+  "volume.click": "Klik · %1%",
+  "volume.scroll": "Tatal · %1%",
+  "button.preview": "Pratonton",
+  "tooltip.on": "OmaMouse hidup",
+  "tooltip.off": "OmaMouse mati",
+  "error.permission": "Perlu peraturan uaccess",
+  "error.connecting": "Menyambung…",
+  "error.starting": "Memulakan…",
+  "error.nopacks": "Tiada pek bunyi",
+  "error.service": "Mulakan semula shell",
+  "error.engine": "Ralat audio: %1"
+}

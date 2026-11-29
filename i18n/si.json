@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "ශබ්දය",
+  "volume.click": "ක්ලික් · %1%",
+  "volume.scroll": "අනුචලනය · %1%",
+  "button.preview": "පෙරදසුන",
+  "tooltip.on": "OmaMouse සක්‍රියයි",
+  "tooltip.off": "OmaMouse අක්‍රියයි",
+  "error.permission": "uaccess නීතිය අවශ්‍යයි",
+  "error.connecting": "සම්බන්ධ වෙමින්…",
+  "error.starting": "ආරම්භ වෙමින්…",
+  "error.nopacks": "ශබ්ද පැකේජ නොමැත",
+  "error.service": "ශෙල් නැවත අරඹන්න",
+  "error.engine": "ශ්‍රව්‍ය දෝෂය: %1"
+}

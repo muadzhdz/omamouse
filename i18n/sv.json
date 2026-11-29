@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Ljud",
+  "volume.click": "Klick · %1%",
+  "volume.scroll": "Skroll · %1%",
+  "button.preview": "Förhandslyssna",
+  "tooltip.on": "OmaMouse på",
+  "tooltip.off": "OmaMouse av",
+  "error.permission": "Kräver uaccess-regel",
+  "error.connecting": "Ansluter…",
+  "error.starting": "Startar…",
+  "error.nopacks": "Inga ljudpaket",
+  "error.service": "Starta om skalet",
+  "error.engine": "Ljudfel: %1"
+}

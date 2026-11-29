@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "آواز",
+  "volume.click": "کلک · %1%",
+  "volume.scroll": "اسکرول · %1%",
+  "button.preview": "پیش نظارہ",
+  "tooltip.on": "OmaMouse آن",
+  "tooltip.off": "OmaMouse آف",
+  "error.permission": "uaccess اصول درکار ہے",
+  "error.connecting": "جڑ رہا ہے…",
+  "error.starting": "شروع ہو رہا ہے…",
+  "error.nopacks": "کوئی ساؤنڈ پیک نہیں",
+  "error.service": "شیل دوبارہ شروع کریں",
+  "error.engine": "آڈیو خرابی: %1"
+}

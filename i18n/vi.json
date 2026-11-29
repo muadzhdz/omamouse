@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Âm thanh",
+  "volume.click": "Nhấp · %1%",
+  "volume.scroll": "Cuộn · %1%",
+  "button.preview": "Nghe thử",
+  "tooltip.on": "OmaMouse bật",
+  "tooltip.off": "OmaMouse tắt",
+  "error.permission": "Cần quy tắc uaccess",
+  "error.connecting": "Đang kết nối…",
+  "error.starting": "Đang khởi động…",
+  "error.nopacks": "Không có gói âm thanh",
+  "error.service": "Khởi động lại shell",
+  "error.engine": "Lỗi âm thanh: %1"
+}

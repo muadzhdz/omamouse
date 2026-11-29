@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Tunog",
+  "volume.click": "Click · %1%",
+  "volume.scroll": "Scroll · %1%",
+  "button.preview": "Subukan",
+  "tooltip.on": "Bukas ang OmaMouse",
+  "tooltip.off": "Sarado ang OmaMouse",
+  "error.permission": "Kailangan ng uaccess rule",
+  "error.connecting": "Kumokonekta…",
+  "error.starting": "Nagsisimula…",
+  "error.nopacks": "Walang soundpack",
+  "error.service": "I-restart ang shell",
+  "error.engine": "Error sa audio: %1"
+}

@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Skaņa",
+  "volume.click": "Klikšķis · %1%",
+  "volume.scroll": "Ritināšana · %1%",
+  "button.preview": "Priekšskatījums",
+  "tooltip.on": "OmaMouse ieslēgts",
+  "tooltip.off": "OmaMouse izslēgts",
+  "error.permission": "Nepieciešama uaccess kārtula",
+  "error.connecting": "Savienojas…",
+  "error.starting": "Startē…",
+  "error.nopacks": "Nav skaņas paku",
+  "error.service": "Restartējiet čaulu",
+  "error.engine": "Audio kļūda: %1"
+}

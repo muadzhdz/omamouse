@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "เสียง",
+  "volume.click": "คลิก · %1%",
+  "volume.scroll": "เลื่อน · %1%",
+  "button.preview": "ทดลองฟัง",
+  "tooltip.on": "OmaMouse เปิด",
+  "tooltip.off": "OmaMouse ปิด",
+  "error.permission": "ต้องตั้งกฎ uaccess",
+  "error.connecting": "กำลังเชื่อมต่อ…",
+  "error.starting": "กำลังเริ่ม…",
+  "error.nopacks": "ไม่พบชุดเสียง",
+  "error.service": "รีสตาร์ตเชลล์",
+  "error.engine": "ข้อผิดพลาดเสียง: %1"
+}

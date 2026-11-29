@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Ήχος",
+  "volume.click": "Κλικ · %1%",
+  "volume.scroll": "Κύλιση · %1%",
+  "button.preview": "Προεπισκόπηση",
+  "tooltip.on": "OmaMouse ενεργό",
+  "tooltip.off": "OmaMouse ανενεργό",
+  "error.permission": "Απαιτείται κανόνας uaccess",
+  "error.connecting": "Σύνδεση…",
+  "error.starting": "Εκκίνηση…",
+  "error.nopacks": "Χωρίς πακέτα ήχου",
+  "error.service": "Επανεκκίνηση shell",
+  "error.engine": "Σφάλμα ήχου: %1"
+}

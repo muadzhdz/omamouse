@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Sauti",
+  "volume.click": "Bofya · %1%",
+  "volume.scroll": "Sogeza · %1%",
+  "button.preview": "Jaribu",
+  "tooltip.on": "OmaMouse imewashwa",
+  "tooltip.off": "OmaMouse imezimwa",
+  "error.permission": "Inahitaji kanuni ya uaccess",
+  "error.connecting": "Inaunganisha…",
+  "error.starting": "Inaanza…",
+  "error.nopacks": "Hakuna pakiti za sauti",
+  "error.service": "Anzisha upya shell",
+  "error.engine": "Hitilafu ya sauti: %1"
+}

@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Sound",
+  "volume.click": "Click · %1%",
+  "volume.scroll": "Scroll · %1%",
+  "button.preview": "Preview",
+  "tooltip.on": "OmaMouse on",
+  "tooltip.off": "OmaMouse off",
+  "error.permission": "Needs pointer uaccess rule",
+  "error.connecting": "Connecting…",
+  "error.starting": "Starting…",
+  "error.nopacks": "No soundpacks",
+  "error.service": "Restart shell",
+  "error.engine": "Audio error: %1"
+}

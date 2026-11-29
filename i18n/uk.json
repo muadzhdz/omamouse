@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Звук",
+  "volume.click": "Клік · %1%",
+  "volume.scroll": "Прокрутка · %1%",
+  "button.preview": "Попередній перегляд",
+  "tooltip.on": "OmaMouse увімк.",
+  "tooltip.off": "OmaMouse вимк.",
+  "error.permission": "Потрібне правило uaccess",
+  "error.connecting": "Підключення…",
+  "error.starting": "Запуск…",
+  "error.nopacks": "Немає звукових пакетів",
+  "error.service": "Перезапустіть оболонку",
+  "error.engine": "Помилка аудіо: %1"
+}

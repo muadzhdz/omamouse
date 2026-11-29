@@ -1,0 +1,125 @@
+# OmaMouse
+
+Mouse click and scroll wheel sounds for the Omarchy Quattro shell.
+
+![OmaMouse panel](preview.png)
+
+OmaMouse plays recorded click, release, middle-click, side-button, and scroll-wheel feedback across 11 mouse profiles — from ergonomic and gaming mice to standard, budget, and silent models. Each bundled profile has distinct left/right button voicing and its own dedicated scroll wheel recording.
+
+No `input` group membership, no systemd daemon, and no compiled binary. Follows Omarchy's active theme and all 50 Omarchy languages live.
+
+## Requirements & Permissions
+
+- **Omarchy 4 (Quattro)** with `omarchy-shell`
+- **Python 3** (standard library only — no third-party Python packages and no compiled binaries)
+- **`libpulse-simple.so.0`** (provided by PipeWire on Omarchy)
+- **`ffmpeg`** (optional, already shipped with Omarchy, used only if custom user soundpacks contain OGG/MP3/FLAC)
+- **Pointer-only `udev` `uaccess` rule** so `systemd-logind` grants your active desktop session read access to mouse and touchpad `evdev` nodes while keeping all keyboards locked to `root:input`:
+
+```sh
+sudo install -Dm644 \
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-uaccess.rules \
+  /etc/udev/rules.d/70-omamouse-uaccess.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=input
+```
+
+The rule applies immediately without a reboot or `input` group membership.
+
+### Privilege Boundary & Privacy
+
+- `udev/70-omamouse-uaccess.rules` explicitly enforces `ENV{ID_INPUT_KEYBOARD}!="1"`, so keyboard devices remain inaccessible to user processes.
+- `engine.py` runs as a supervised child of `omarchy-shell` (no standalone daemon) and exits when the plugin is disabled or the shell closes.
+- No events, coordinates, or analytics are ever logged to disk or sent over the network.
+- While the Omarchy session is locked (`omarchy-hyprland-session-locked`), `engine.py` pauses playback automatically.
+
+## Install
+
+```sh
+omarchy plugin add https://github.com/muadzhdz/omamouse.git --enable
+```
+
+Then install the pointer-only `udev` rule shown in [Requirements & Permissions](#requirements--permissions).
+
+## Usage
+
+- **Left-click** the mouse icon in the top bar to open or close the OmaMouse panel.
+- **Right-click** the icon to mute or unmute immediately (the icon dims while muted).
+- Select any soundpack to switch immediately and hear a click-and-scroll preview.
+- Adjust **Click** and **Scroll** volumes independently (`0–100%`).
+- Keyboard navigation inside the panel: `↑` / `↓` to move, `←` / `→` on sliders, `Enter` to select, `Esc` to close.
+
+## Configure
+
+Move the widget to another bar section:
+
+```sh
+omarchy bar move io.github.muadzhdz.omamouse --section right
+```
+
+Edit settings from the CLI (written inline to `~/.config/omarchy/shell.json`):
+
+```sh
+omarchy bar set io.github.muadzhdz.omamouse soundpack razer-orochi-v2
+omarchy bar set io.github.muadzhdz.omamouse clickVolume 80
+omarchy bar set io.github.muadzhdz.omamouse scrollVolume 65
+```
+
+Or drive the service via IPC:
+
+```sh
+omarchy-shell omamouse status
+omarchy-shell omamouse toggle
+omarchy-shell omamouse soundpack logitech-mx-master-3
+omarchy-shell omamouse clickVolume 80
+omarchy-shell omamouse scrollVolume 65
+omarchy-shell omamouse preview
+omarchy-shell omamouse refresh
+```
+
+Summon or hide the panel directly:
+
+```sh
+omarchy-shell shell summon io.github.muadzhdz.omamouse '{}'
+omarchy-shell shell hide io.github.muadzhdz.omamouse
+```
+
+## Bundled Soundpacks
+
+1. `logitech-mx-master-3` — Logitech MX Master 3
+2. `logitech-mx-ergo` — Logitech MX Ergo
+3. `logitech-mx-620` — Logitech MX 620
+4. `logitech-g305` — Logitech G305
+5. `razer-orochi-v2` — Razer Orochi V2
+6. `steelseries-rival-3` — SteelSeries Rival 3
+7. `compact-microswitch` — Compact Microswitch
+8. `asus-standard` — ASUS Standard
+9. `classic-office` — Classic Office
+10. `budget-generic` — Budget Generic
+11. `silent-mouse` — Silent Mouse
+
+### Custom Soundpacks
+
+Drop any folder containing a `config.json` and `.wav`/`.ogg`/`.mp3` files into:
+
+```text
+~/.local/share/omamouse/soundpacks/<pack-name>/
+```
+
+Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatically.
+
+## Remove
+
+```sh
+omarchy plugin remove io.github.muadzhdz.omamouse
+```
+
+Optionally remove the pointer `udev` rule as well:
+
+```sh
+sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+```
+
+## License
+
+MIT License — see [LICENSE](LICENSE). All bundled audio recordings are MIT, CC0 Public Domain, or CC BY 4.0 — see [NOTICE](NOTICE) for full attributions.

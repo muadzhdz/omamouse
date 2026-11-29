@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Fuaim",
+  "volume.click": "Cliceáil · %1%",
+  "volume.scroll": "Scrollaigh · %1%",
+  "button.preview": "Réamhamharc",
+  "tooltip.on": "OmaMouse ar siúl",
+  "tooltip.off": "OmaMouse múchta",
+  "error.permission": "Riail uaccess de dhíth",
+  "error.connecting": "Ag ceangal…",
+  "error.starting": "Ag tosú…",
+  "error.nopacks": "Gan pacáistí fuaime",
+  "error.service": "Atosaigh an blaosc",
+  "error.engine": "Earráid fuaime: %1"
+}

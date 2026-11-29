@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "الصوت",
+  "volume.click": "النقر · %1%",
+  "volume.scroll": "التمرير · %1%",
+  "button.preview": "معاينة",
+  "tooltip.on": "OmaMouse مفعل",
+  "tooltip.off": "OmaMouse متوقف",
+  "error.permission": "يتطلب قاعدة uaccess للمؤشر",
+  "error.connecting": "جارٍ الاتصال…",
+  "error.starting": "جارٍ التشغيل…",
+  "error.nopacks": "لا توجد حزم صوتية",
+  "error.service": "أعد تشغيل الواجهة",
+  "error.engine": "خطأ صوتي: %1"
+}

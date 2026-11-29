@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Ovoz",
+  "volume.click": "Bosish · %1%",
+  "volume.scroll": "Aylantirish · %1%",
+  "button.preview": "Sinab koʻrish",
+  "tooltip.on": "OmaMouse yoqilgan",
+  "tooltip.off": "OmaMouse oʻchirilgan",
+  "error.permission": "uaccess qoidasi kerak",
+  "error.connecting": "Ulanmoqda…",
+  "error.starting": "Ishga tushmoqda…",
+  "error.nopacks": "Ovoz toʻplami yoʻq",
+  "error.service": "Shellni qayta ishga tushiring",
+  "error.engine": "Audio xatosi: %1"
+}

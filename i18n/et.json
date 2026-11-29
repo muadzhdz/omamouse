@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Heli",
+  "volume.click": "Klõps · %1%",
+  "volume.scroll": "Kerimine · %1%",
+  "button.preview": "Eelvaade",
+  "tooltip.on": "OmaMouse sees",
+  "tooltip.off": "OmaMouse väljas",
+  "error.permission": "Vajalik uaccess-reegel",
+  "error.connecting": "Ühendamine…",
+  "error.starting": "Käivitamine…",
+  "error.nopacks": "Helipakette pole",
+  "error.service": "Taaskäivita kest",
+  "error.engine": "Heliviga: %1"
+}

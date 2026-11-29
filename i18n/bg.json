@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Звук",
+  "volume.click": "Клик · %1%",
+  "volume.scroll": "Превъртане · %1%",
+  "button.preview": "Преглед",
+  "tooltip.on": "OmaMouse вкл.",
+  "tooltip.off": "OmaMouse изкл.",
+  "error.permission": "Нужно е uaccess правило",
+  "error.connecting": "Свързване…",
+  "error.starting": "Стартиране…",
+  "error.nopacks": "Няма звукови пакети",
+  "error.service": "Рестартирайте обвивката",
+  "error.engine": "Аудио грешка: %1"
+}

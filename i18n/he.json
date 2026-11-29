@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "צליל",
+  "volume.click": "לחיצה · %1%",
+  "volume.scroll": "גלילה · %1%",
+  "button.preview": "תצוגה מקדימה",
+  "tooltip.on": "OmaMouse פעיל",
+  "tooltip.off": "OmaMouse כבוי",
+  "error.permission": "נדרש כלל uaccess",
+  "error.connecting": "מתחבר…",
+  "error.starting": "מפעיל…",
+  "error.nopacks": "אין חבילות צליל",
+  "error.service": "הפעל מחדש את המעטפת",
+  "error.engine": "שגיאת שמע: %1"
+}

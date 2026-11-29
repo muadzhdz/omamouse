@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "So",
+  "volume.click": "Clic · %1%",
+  "volume.scroll": "Desplaçament · %1%",
+  "button.preview": "Previsualitza",
+  "tooltip.on": "OmaMouse activat",
+  "tooltip.off": "OmaMouse desactivat",
+  "error.permission": "Cal una regla uaccess",
+  "error.connecting": "Connectant…",
+  "error.starting": "Iniciant…",
+  "error.nopacks": "Sense paquets de so",
+  "error.service": "Reinicia la shell",
+  "error.engine": "Error d'àudio: %1"
+}

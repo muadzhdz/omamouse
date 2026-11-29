@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Zvuk",
+  "volume.click": "Kliknutí · %1%",
+  "volume.scroll": "Posouvání · %1%",
+  "button.preview": "Náhled",
+  "tooltip.on": "OmaMouse zapnuto",
+  "tooltip.off": "OmaMouse vypnuto",
+  "error.permission": "Vyžaduje pravidlo uaccess",
+  "error.connecting": "Připojování…",
+  "error.starting": "Spouštění…",
+  "error.nopacks": "Žádné zvukové balíčky",
+  "error.service": "Restartujte shell",
+  "error.engine": "Chyba zvuku: %1"
+}

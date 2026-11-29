@@ -1,0 +1,38 @@
+{
+  "name": "Razer Orochi V2",
+  "sounds": {
+    "left_down": [
+      "left_down_1.wav"
+    ],
+    "left_up": [
+      "left_up_1.wav"
+    ],
+    "right_down": [
+      "right_down_1.wav"
+    ],
+    "right_up": [
+      "right_up_1.wav"
+    ],
+    "middle_down": [
+      "middle_down_1.wav",
+      "middle_down_2.wav",
+      "middle_down_3.wav",
+      "middle_down_4.wav"
+    ],
+    "side_down": [
+      "side_down_1.wav"
+    ],
+    "scroll_up": [
+      "scroll_up_1.wav",
+      "scroll_up_2.wav",
+      "scroll_up_3.wav",
+      "scroll_up_4.wav"
+    ],
+    "scroll_down": [
+      "scroll_down_1.wav",
+      "scroll_down_2.wav",
+      "scroll_down_3.wav",
+      "scroll_down_4.wav"
+    ]
+  }
+}

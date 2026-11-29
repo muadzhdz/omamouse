@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "サウンド",
+  "volume.click": "クリック · %1%",
+  "volume.scroll": "スクロール · %1%",
+  "button.preview": "プレビュー",
+  "tooltip.on": "OmaMouse オン",
+  "tooltip.off": "OmaMouse オフ",
+  "error.permission": "uaccess ルールが必要です",
+  "error.connecting": "接続中…",
+  "error.starting": "起動中…",
+  "error.nopacks": "サウンドパックなし",
+  "error.service": "シェルを再起動",
+  "error.engine": "音声エラー: %1"
+}

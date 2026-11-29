@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Ses",
+  "volume.click": "Tıklama · %1%",
+  "volume.scroll": "Kaydırma · %1%",
+  "button.preview": "Önizleme",
+  "tooltip.on": "OmaMouse açık",
+  "tooltip.off": "OmaMouse kapalı",
+  "error.permission": "uaccess kuralı gerekli",
+  "error.connecting": "Bağlanıyor…",
+  "error.starting": "Başlatılıyor…",
+  "error.nopacks": "Ses paketi yok",
+  "error.service": "Kabuğu yeniden başlat",
+  "error.engine": "Ses hatası: %1"
+}

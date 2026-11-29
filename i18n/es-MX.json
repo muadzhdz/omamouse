@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Sonido",
+  "volume.click": "Clic · %1%",
+  "volume.scroll": "Desplazamiento · %1%",
+  "button.preview": "Vista previa",
+  "tooltip.on": "OmaMouse activado",
+  "tooltip.off": "OmaMouse desactivado",
+  "error.permission": "Requiere regla uaccess",
+  "error.connecting": "Conectando…",
+  "error.starting": "Iniciando…",
+  "error.nopacks": "Sin paquetes de sonido",
+  "error.service": "Reiniciar shell",
+  "error.engine": "Error de audio: %1"
+}

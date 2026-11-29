@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Hljóð",
+  "volume.click": "Smellur · %1%",
+  "volume.scroll": "Skrun · %1%",
+  "button.preview": "Forskoðun",
+  "tooltip.on": "OmaMouse á",
+  "tooltip.off": "OmaMouse af",
+  "error.permission": "Þarfnast uaccess-reglu",
+  "error.connecting": "Tengist…",
+  "error.starting": "Ræsir…",
+  "error.nopacks": "Engir hljóðpakkar",
+  "error.service": "Endurræstu skel",
+  "error.engine": "Hljóðvilla: %1"
+}

@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Ääni",
+  "volume.click": "Napsautus · %1%",
+  "volume.scroll": "Vieritys · %1%",
+  "button.preview": "Esikatselu",
+  "tooltip.on": "OmaMouse päällä",
+  "tooltip.off": "OmaMouse pois",
+  "error.permission": "Vaatii uaccess-säännön",
+  "error.connecting": "Yhdistetään…",
+  "error.starting": "Käynnistetään…",
+  "error.nopacks": "Ei äänipaketteja",
+  "error.service": "Käynnistä shell uudelleen",
+  "error.engine": "Äänivirhe: %1"
+}

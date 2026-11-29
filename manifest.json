@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.muadzhdz.omamouse",
+  "name": "OmaMouse",
+  "version": "1.0.0",
+  "author": "Mu'adz Hudzaifah",
+  "license": "MIT",
+  "description": "Mouse click and scroll wheel sounds for Omarchy. Eleven hardware sound profiles with distinct left/right clicks, per-mouse scroll wheels, and independent click and scroll volume controls.",
+  "homepage": "https://github.com/muadzhdz/omamouse",
+  "kinds": ["bar-widget", "service"],
+  "entryPoints": {
+    "barWidget": "Panel.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "OmaMouse",
+    "description": "Mouse click and scroll sound profiles with independent click and scroll volume controls.",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "enabled": true,
+      "soundpack": "logitech-mx-master-3",
+      "clickVolume": 80,
+      "scrollVolume": 65
+    },
+    "schema": [
+      {
+        "key": "enabled",
+        "type": "boolean",
+        "label": "Mouse sounds",
+        "defaultValue": true
+      },
+      {
+        "key": "soundpack",
+        "type": "string",
+        "label": "Soundpack",
+        "description": "Directory name under soundpacks/ or ~/.local/share/omamouse/soundpacks/.",
+        "defaultValue": "logitech-mx-master-3"
+      },
+      {
+        "key": "clickVolume",
+        "type": "integer",
+        "label": "Click",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "defaultValue": 80
+      },
+      {
+        "key": "scrollVolume",
+        "type": "integer",
+        "label": "Scroll",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "defaultValue": 65
+      }
+    ]
+  }
+}

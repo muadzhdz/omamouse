@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Zvok",
+  "volume.click": "Klik · %1%",
+  "volume.scroll": "Drsenje · %1%",
+  "button.preview": "Predogled",
+  "tooltip.on": "OmaMouse vklopljen",
+  "tooltip.off": "OmaMouse izklopljen",
+  "error.permission": "Potrebno pravilo uaccess",
+  "error.connecting": "Povezovanje…",
+  "error.starting": "Zagon…",
+  "error.nopacks": "Ni zvočnih paketov",
+  "error.service": "Znova zaženite lupino",
+  "error.engine": "Napaka zvoka: %1"
+}

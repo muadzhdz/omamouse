@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "聲音",
+  "volume.click": "點擊 · %1%",
+  "volume.scroll": "滾輪 · %1%",
+  "button.preview": "試聽",
+  "tooltip.on": "OmaMouse 已開啟",
+  "tooltip.off": "OmaMouse 已關閉",
+  "error.permission": "需要指標 uaccess 規則",
+  "error.connecting": "連線中…",
+  "error.starting": "啟動中…",
+  "error.nopacks": "找不到音效包",
+  "error.service": "請重新啟動 Shell",
+  "error.engine": "音訊錯誤：%1"
+}

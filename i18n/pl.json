@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Dźwięk",
+  "volume.click": "Kliknięcie · %1%",
+  "volume.scroll": "Przewijanie · %1%",
+  "button.preview": "Podgląd",
+  "tooltip.on": "OmaMouse włączony",
+  "tooltip.off": "OmaMouse wyłączony",
+  "error.permission": "Wymagana reguła uaccess",
+  "error.connecting": "Łączenie…",
+  "error.starting": "Uruchamianie…",
+  "error.nopacks": "Brak pakietów dźwięku",
+  "error.service": "Uruchom ponownie powłokę",
+  "error.engine": "Błąd audio: %1"
+}

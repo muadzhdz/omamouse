@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "صدا",
+  "volume.click": "کلیک · %1%",
+  "volume.scroll": "اسکرول · %1%",
+  "button.preview": "پیش‌نمایش",
+  "tooltip.on": "OmaMouse روشن",
+  "tooltip.off": "OmaMouse خاموش",
+  "error.permission": "قانون uaccess لازم است",
+  "error.connecting": "در حال اتصال…",
+  "error.starting": "در حال شروع…",
+  "error.nopacks": "بسته صدایی یافت نشد",
+  "error.service": "پوسته را دوباره اجرا کنید",
+  "error.engine": "خطای صدا: %1"
+}

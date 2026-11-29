@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "Suara",
+  "volume.click": "Klik · %1%",
+  "volume.scroll": "Gulir · %1%",
+  "button.preview": "Pratinjau",
+  "tooltip.on": "OmaMouse aktif",
+  "tooltip.off": "OmaMouse mati",
+  "error.permission": "Butuh aturan uaccess pointer",
+  "error.connecting": "Menghubungkan…",
+  "error.starting": "Memulai…",
+  "error.nopacks": "Paket suara kosong",
+  "error.service": "Mulai ulang shell",
+  "error.engine": "Galat audio: %1"
+}

@@ -1,0 +1,15 @@
+{
+  "panel.title": "OMAMOUSE",
+  "toggle.label": "শব্দ",
+  "volume.click": "ক্লিক · %1%",
+  "volume.scroll": "স্ক্রল · %1%",
+  "button.preview": "প্রিভিউ",
+  "tooltip.on": "OmaMouse চালু",
+  "tooltip.off": "OmaMouse বন্ধ",
+  "error.permission": "uaccess নিয়ম প্রয়োজন",
+  "error.connecting": "সংযুক্ত হচ্ছে…",
+  "error.starting": "শুরু হচ্ছে…",
+  "error.nopacks": "কোনো সাউন্ডপ্যাক নেই",
+  "error.service": "শেল রিস্টার্ট করুন",
+  "error.engine": "অডিও ত্রুটি: %1"
+}

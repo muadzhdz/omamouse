@@ -1,0 +1,442 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "Model.js" as Model
+import "Audition.js" as Audition
+
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  property var packs: []
+  property var sounds: ({})
+  property string soundsDir: ""
+
+  property bool engineWanted: false
+  property bool engineReady: false
+  property bool engineFailed: false
+  property int engineAttempts: 0
+  property string engineStderr: ""
+  property double engineLastTick: 0
+  property int deviceCount: 0
+  property var deviceNames: []
+  property bool permissionDenied: false
+
+  readonly property string engineState: engineFailed ? "failed" : engineReady ? "ready" : "starting"
+  readonly property string engineProblem: engineFailed ? (engineStderr || "see the shell log") : ""
+
+  property var settings: ({})
+  property bool locked: false
+  property bool lockKnown: false
+
+  property var auditionCallback: null
+  property var audition: Audition.create({
+    schedule: function(callback, delay) {
+      root.auditionCallback = callback
+      auditionTimer.interval = delay
+      auditionTimer.restart()
+      return function() {
+        auditionTimer.stop()
+        root.auditionCallback = null
+      }
+    },
+    allowed: function() { return root.soundEnabled && root.lockKnown && !root.locked },
+    play: function(eventName) { root.send({ cmd: "audition", event: eventName }) },
+    cancel: function() { root.send({ cmd: "cancelPreview" }) }
+  })
+
+  readonly property string manifestId: manifest && manifest.id ? manifest.id : "io.github.muadzhdz.omamouse"
+  readonly property string pluginDir: Model.dirFromUrl(Qt.resolvedUrl("."))
+  readonly property string bundledRoot: pluginDir + "/soundpacks"
+  readonly property string userRoot: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/omamouse/soundpacks"
+
+  readonly property bool soundEnabled: Model.setting(settings, "enabled") !== false
+  readonly property string soundpack: String(Model.setting(settings, "soundpack"))
+  readonly property int clickVolume: Model.normalizeVolume(Model.setting(settings, "clickVolume"), Model.DEFAULTS.clickVolume)
+  readonly property int scrollVolume: Model.normalizeVolume(Model.setting(settings, "scrollVolume"), Model.DEFAULTS.scrollVolume)
+
+  readonly property var pack: {
+    for (var i = 0; i < packs.length; i++) if (packs[i].slug === soundpack) return packs[i]
+    return packs.length > 0 ? packs[0] : null
+  }
+  readonly property string packSlug: pack ? pack.slug : ""
+  readonly property bool shouldPause: !soundEnabled || !lockKnown || locked
+
+  function send(msg) {
+    if (engineProc.running) engineProc.write(JSON.stringify(msg) + "\n")
+  }
+
+  function sendPause() {
+    if (!engineReady) return
+    send({ cmd: "pause", value: shouldPause })
+  }
+
+  function sendLoad() {
+    if (!pack || soundsDir !== pack.dir || !engineReady) return
+    var request = audition.beginLoad(pack.dir)
+    send({
+      cmd: "load",
+      dir: pack.dir,
+      sounds: sounds,
+      clickVolume: clickVolume,
+      scrollVolume: scrollVolume,
+      request: request
+    })
+  }
+
+  function onEngineLine(line) {
+    var msg
+    try { msg = JSON.parse(String(line)) } catch (e) { return }
+    if (!msg || typeof msg !== "object") return
+    if (msg.evt === "tick") {
+      engineLastTick = Date.now()
+    } else if (msg.evt === "ready") {
+      engineReady = true
+      engineLastTick = Date.now()
+      engineStable.restart()
+      sendPause()
+      sendLoad()
+      send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+    } else if (msg.evt === "loaded") {
+      audition.loaded(msg)
+      if (msg.failed && msg.failed.length > 0)
+        console.warn("omamouse: failed takes:", msg.failed.join("; "))
+    } else if (msg.evt === "devices") {
+      deviceCount = Number(msg.count || 0)
+      deviceNames = Array.isArray(msg.names) ? msg.names : []
+      permissionDenied = msg.permissionDenied === true
+    } else if (msg.evt === "error") {
+      console.warn("omamouse: engine:", msg.msg)
+    }
+  }
+
+  function restartEngine() {
+    engineFailed = false
+    engineAttempts = 0
+    engineWanted = soundEnabled
+  }
+
+  function persist(values) {
+    var entry = { id: manifestId }
+    for (var existing in settings) if (existing !== "id") entry[existing] = settings[existing]
+    for (var key in values) entry[key] = values[key]
+    settings = entry
+    if (shell && typeof shell.updateEntryInline === "function")
+      shell.updateEntryInline(manifestId, entry)
+    else
+      console.warn("omamouse: shell has no updateEntryInline")
+  }
+
+  function setEnabled(on) {
+    persist({ enabled: on === true })
+  }
+
+  function setSoundpack(slug) {
+    if (slug === soundpack) return
+    for (var i = 0; i < packs.length; i++) {
+      if (packs[i].slug !== slug) continue
+      audition.select(packs[i].dir)
+      soundsDir = ""
+      sounds = ({})
+      persist({ soundpack: slug })
+      preview("full")
+      return
+    }
+  }
+
+  function setClickVolume(percent) {
+    cancelPreview()
+    persist({ clickVolume: Model.normalizeVolume(percent, Model.DEFAULTS.clickVolume) })
+  }
+
+  function setScrollVolume(percent) {
+    cancelPreview()
+    persist({ scrollVolume: Model.normalizeVolume(percent, Model.DEFAULTS.scrollVolume) })
+  }
+
+  function preview(mode) {
+    audition.select(pack ? pack.dir : "")
+    audition.request(mode || "full")
+  }
+
+  function previewClickVolume(percent) {
+    setClickVolume(percent)
+    preview("click")
+  }
+
+  function previewScrollVolume(percent) {
+    setScrollVolume(percent)
+    preview("scroll")
+  }
+
+  function cancelPreview() {
+    audition.cancel()
+  }
+
+  function refreshPacks() {
+    restartEngine()
+    if (engineReady) send({ cmd: "rescan" })
+    if (findProc.running) return
+    findProc.running = true
+  }
+
+  Component.onCompleted: {
+    refreshPacks()
+    engineWanted = soundEnabled
+  }
+
+  onSoundEnabledChanged: {
+    lockKnown = false
+    restartEngine()
+  }
+
+  onShouldPauseChanged: {
+    if (shouldPause) cancelPreview()
+    sendPause()
+  }
+
+  onPackChanged: {
+    audition.select(pack ? pack.dir : "")
+    if (!pack || soundsDir !== pack.dir) {
+      soundsDir = ""
+      sounds = ({})
+    }
+  }
+
+  onClickVolumeChanged: {
+    cancelPreview()
+    send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+  }
+
+  onScrollVolumeChanged: {
+    cancelPreview()
+    send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+  }
+
+  Component.onDestruction: {
+    cancelPreview()
+    engineProc.running = false
+  }
+
+  FileView {
+    id: shellConfig
+    path: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
+    watchChanges: true
+    printErrors: false
+
+    onFileChanged: reload()
+    onLoaded: root.settings = Model.findEntry(text(), root.manifestId)
+  }
+
+  FileView {
+    id: packConfig
+    path: root.pack ? root.pack.dir + "/config.json" : ""
+    watchChanges: true
+    printErrors: false
+
+    onFileChanged: reload()
+
+    onLoaded: {
+      if (!root.pack || path !== root.pack.dir + "/config.json") return
+      var parsed = Model.normalizePackConfig(text())
+      if (!parsed.ok) console.warn("omamouse: unreadable soundpack config:", path)
+      root.sounds = parsed.sounds
+      root.soundsDir = root.pack.dir
+      root.sendLoad()
+    }
+
+    onPathChanged: {
+      root.soundsDir = ""
+      root.sounds = ({})
+      root.audition.select(root.pack ? root.pack.dir : "")
+    }
+  }
+
+  Process {
+    id: findProc
+    command: ["find", root.bundledRoot, root.userRoot, "-mindepth", "2", "-maxdepth", "2", "-name", "config.json"]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+
+      onStreamFinished: root.packs = Model.parsePacks(text)
+    }
+  }
+
+  Process {
+    id: engineProc
+    command: ["python3", "-u", root.pluginDir + "/engine.py"]
+    running: root.engineWanted
+    stdinEnabled: true
+
+    stdout: SplitParser {
+      onRead: function(line) { root.onEngineLine(line) }
+    }
+
+    stderr: SplitParser {
+      onRead: function(line) { root.engineStderr = String(line).trim() }
+    }
+
+    onStarted: {
+      root.engineAttempts += 1
+      root.engineStderr = ""
+    }
+
+    onExited: function(exitCode) {
+      root.audition.reset()
+      root.engineReady = false
+      root.engineWanted = false
+      engineStable.stop()
+      if (!root.soundEnabled) return
+      if (root.engineAttempts >= 5) {
+        root.engineFailed = true
+        return
+      }
+      engineRestart.restart()
+    }
+  }
+
+  Timer {
+    id: auditionTimer
+    repeat: false
+
+    onTriggered: {
+      var callback = root.auditionCallback
+      root.auditionCallback = null
+      if (callback) callback()
+    }
+  }
+
+  Timer {
+    id: engineRestart
+    interval: 1500
+
+    onTriggered: root.engineWanted = root.soundEnabled && !root.engineFailed
+  }
+
+  Timer {
+    id: engineStable
+    interval: 30000
+
+    onTriggered: root.engineAttempts = 0
+  }
+
+  Timer {
+    id: engineWatchdog
+    interval: 3000
+    repeat: true
+    running: engineProc.running && root.engineReady
+
+    onTriggered: if (Date.now() - root.engineLastTick > 6000) engineProc.signal(9)
+  }
+
+  Process {
+    id: lockProc
+    command: ["omarchy-hyprland-session-locked"]
+
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && exitCode !== 1) {
+        root.lockKnown = false
+        return
+      }
+      root.locked = exitCode === 0
+      root.lockKnown = true
+    }
+  }
+
+  Timer {
+    id: lockPoll
+    interval: 1000
+    repeat: true
+    running: root.soundEnabled
+    triggeredOnStart: true
+
+    onTriggered: if (!lockProc.running) lockProc.running = true
+  }
+
+  IpcHandler {
+    target: "omamouse"
+
+    function ping(): string {
+      return "ok"
+    }
+
+    function status(): string {
+      return JSON.stringify({
+        enabled: root.soundEnabled,
+        soundpack: root.packSlug,
+        clickVolume: root.clickVolume,
+        scrollVolume: root.scrollVolume,
+        locked: root.locked,
+        engine: root.engineState,
+        engineProblem: root.engineProblem,
+        deviceCount: root.deviceCount,
+        deviceNames: root.deviceNames,
+        permissionDenied: root.permissionDenied,
+        packs: root.packs.map(function(p) { return p.slug })
+      })
+    }
+
+    function toggle(): string {
+      root.setEnabled(!root.soundEnabled)
+      return "ok"
+    }
+
+    function enable(): string {
+      root.setEnabled(true)
+      return "ok"
+    }
+
+    function disable(): string {
+      root.setEnabled(false)
+      return "ok"
+    }
+
+    function soundpack(slug: string): string {
+      for (var i = 0; i < root.packs.length; i++) {
+        if (root.packs[i].slug === slug) {
+          root.setSoundpack(slug)
+          return "ok"
+        }
+      }
+      return "unknown"
+    }
+
+    function clickVolume(percent: int): string {
+      root.setClickVolume(percent)
+      return "ok"
+    }
+
+    function scrollVolume(percent: int): string {
+      root.setScrollVolume(percent)
+      return "ok"
+    }
+
+    function previewClickVolume(percent: int): string {
+      root.previewClickVolume(percent)
+      return "ok"
+    }
+
+    function previewScrollVolume(percent: int): string {
+      root.previewScrollVolume(percent)
+      return "ok"
+    }
+
+    function preview(): string {
+      root.preview("full")
+      return "ok"
+    }
+
+    function cancelPreview(): string {
+      root.cancelPreview()
+      return "ok"
+    }
+
+    function refresh(): string {
+      root.refreshPacks()
+      return "ok"
+    }
+  }
+}
