@@ -337,7 +337,7 @@ Panel {
           id: scrollToggle
           width: parent.width
           label: strings.t("toggle.scroll")
-          checked: root.scrollEnabled
+          checked: !root.scrollEnabled
           hasCursor: root.cursor === 1
           foreground: root.contentForeground
           fontFamily: root.contentFontFamily

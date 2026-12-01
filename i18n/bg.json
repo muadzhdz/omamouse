@@ -1,7 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Звук",
-  "toggle.scroll": "Превъртане",
+  "toggle.scroll": "Заглуши превъртането",
   "volume.click": "Клик · %1%",
   "volume.scroll": "Превъртане · %1%",
   "button.preview": "Преглед",

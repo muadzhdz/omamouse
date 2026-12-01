@@ -221,12 +221,7 @@ Item {
     send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
   }
 
-  onScrollVolumeChanged: {
-    cancelPreview()
-    send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
-  }
-
-  onScrollEnabledChanged: {
+  onEffectiveScrollVolumeChanged: {
     cancelPreview()
     send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
   }
@@ -243,7 +238,12 @@ Item {
     printErrors: false
 
     onFileChanged: reload()
-    onLoaded: root.settings = Model.findEntry(text(), root.manifestId)
+    onLoaded: {
+      var raw = String(text() || "").trim()
+      if (!raw) return
+      try { JSON.parse(raw) } catch (e) { return }
+      root.settings = Model.findEntry(raw, root.manifestId)
+    }
   }
 
   FileView {

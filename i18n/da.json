@@ -1,7 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Lyd",
-  "toggle.scroll": "Rul",
+  "toggle.scroll": "Dæmp rulning",
   "volume.click": "Klik · %1%",
   "volume.scroll": "Rul · %1%",
   "button.preview": "Forhåndsvisning",

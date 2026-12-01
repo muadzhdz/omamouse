@@ -1,7 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "サウンド",
-  "toggle.scroll": "スクロール",
+  "toggle.scroll": "スクロール消音",
   "volume.click": "クリック · %1%",
   "volume.scroll": "スクロール · %1%",
   "button.preview": "プレビュー",
