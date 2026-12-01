@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Som",
+  "toggle.scroll": "Rolagem",
   "volume.click": "Clique · %1%",
   "volume.scroll": "Rolagem · %1%",
   "button.preview": "Prévia",

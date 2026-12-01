@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "사운드",
+  "toggle.scroll": "스크롤",
   "volume.click": "클릭 · %1%",
   "volume.scroll": "스크롤 · %1%",
   "button.preview": "미리듣기",

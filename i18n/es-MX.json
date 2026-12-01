@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Sonido",
+  "toggle.scroll": "Desplazamiento",
   "volume.click": "Clic · %1%",
   "volume.scroll": "Desplazamiento · %1%",
   "button.preview": "Vista previa",

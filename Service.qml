@@ -53,9 +53,11 @@ Item {
   readonly property string userRoot: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/omamouse/soundpacks"
 
   readonly property bool soundEnabled: Model.setting(settings, "enabled") !== false
+  readonly property bool scrollEnabled: Model.setting(settings, "scrollEnabled") !== false
   readonly property string soundpack: String(Model.setting(settings, "soundpack"))
   readonly property int clickVolume: Model.normalizeVolume(Model.setting(settings, "clickVolume"), Model.DEFAULTS.clickVolume)
   readonly property int scrollVolume: Model.normalizeVolume(Model.setting(settings, "scrollVolume"), Model.DEFAULTS.scrollVolume)
+  readonly property int effectiveScrollVolume: scrollEnabled ? scrollVolume : 0
 
   readonly property var pack: {
     for (var i = 0; i < packs.length; i++) if (packs[i].slug === soundpack) return packs[i]
@@ -81,7 +83,7 @@ Item {
       dir: pack.dir,
       sounds: sounds,
       clickVolume: clickVolume,
-      scrollVolume: scrollVolume,
+      scrollVolume: effectiveScrollVolume,
       request: request
     })
   }
@@ -98,7 +100,7 @@ Item {
       engineStable.restart()
       sendPause()
       sendLoad()
-      send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+      send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
     } else if (msg.evt === "loaded") {
       audition.loaded(msg)
       if (msg.failed && msg.failed.length > 0)
@@ -133,6 +135,13 @@ Item {
     persist({ enabled: on === true })
   }
 
+  function setScrollEnabled(on) {
+    var next = on === true
+    cancelPreview()
+    persist({ scrollEnabled: next })
+    if (next) preview("scroll")
+  }
+
   function setSoundpack(slug) {
     if (slug === soundpack) return
     for (var i = 0; i < packs.length; i++) {
@@ -157,8 +166,10 @@ Item {
   }
 
   function preview(mode) {
+    var resolved = mode || "full"
+    if (resolved === "full" && !scrollEnabled) resolved = "click"
     audition.select(pack ? pack.dir : "")
-    audition.request(mode || "full")
+    audition.request(resolved)
   }
 
   function previewClickVolume(percent) {
@@ -207,12 +218,17 @@ Item {
 
   onClickVolumeChanged: {
     cancelPreview()
-    send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+    send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
   }
 
   onScrollVolumeChanged: {
     cancelPreview()
-    send({ cmd: "volumes", click: clickVolume, scroll: scrollVolume })
+    send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
+  }
+
+  onScrollEnabledChanged: {
+    cancelPreview()
+    send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
   }
 
   Component.onDestruction: {
@@ -366,6 +382,7 @@ Item {
     function status(): string {
       return JSON.stringify({
         enabled: root.soundEnabled,
+        scrollEnabled: root.scrollEnabled,
         soundpack: root.packSlug,
         clickVolume: root.clickVolume,
         scrollVolume: root.scrollVolume,
@@ -381,6 +398,16 @@ Item {
 
     function toggle(): string {
       root.setEnabled(!root.soundEnabled)
+      return "ok"
+    }
+
+    function toggleScroll(): string {
+      root.setScrollEnabled(!root.scrollEnabled)
+      return "ok"
+    }
+
+    function setScroll(on: bool): string {
+      root.setScrollEnabled(on)
       return "ok"
     }
 

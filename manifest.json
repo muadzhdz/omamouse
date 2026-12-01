@@ -20,6 +20,7 @@
     "defaultSection": "right",
     "defaults": {
       "enabled": true,
+      "scrollEnabled": true,
       "soundpack": "logitech-mx-master-3",
       "clickVolume": 80,
       "scrollVolume": 65
@@ -29,6 +30,12 @@
         "key": "enabled",
         "type": "boolean",
         "label": "Mouse sounds",
+        "defaultValue": true
+      },
+      {
+        "key": "scrollEnabled",
+        "type": "boolean",
+        "label": "Scroll sound",
         "defaultValue": true
       },
       {

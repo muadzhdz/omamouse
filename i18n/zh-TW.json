@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "聲音",
+  "toggle.scroll": "滾輪",
   "volume.click": "點擊 · %1%",
   "volume.scroll": "滾輪 · %1%",
   "button.preview": "試聽",

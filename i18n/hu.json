@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Hang",
+  "toggle.scroll": "Görgetés",
   "volume.click": "Kattintás · %1%",
   "volume.scroll": "Görgetés · %1%",
   "button.preview": "Előnézet",

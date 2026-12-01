@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Ήχος",
+  "toggle.scroll": "Κύλιση",
   "volume.click": "Κλικ · %1%",
   "volume.scroll": "Κύλιση · %1%",
   "button.preview": "Προεπισκόπηση",

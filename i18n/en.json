@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Sound",
+  "toggle.scroll": "Scroll",
   "volume.click": "Click · %1%",
   "volume.scroll": "Scroll · %1%",
   "button.preview": "Preview",

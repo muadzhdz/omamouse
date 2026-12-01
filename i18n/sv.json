@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Ljud",
+  "toggle.scroll": "Skroll",
   "volume.click": "Klick · %1%",
   "volume.scroll": "Skroll · %1%",
   "button.preview": "Förhandslyssna",

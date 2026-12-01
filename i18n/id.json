@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Suara",
+  "toggle.scroll": "Gulir",
   "volume.click": "Klik · %1%",
   "volume.scroll": "Gulir · %1%",
   "button.preview": "Pratinjau",

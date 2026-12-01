@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Hljóð",
+  "toggle.scroll": "Skrun",
   "volume.click": "Smellur · %1%",
   "volume.scroll": "Skrun · %1%",
   "button.preview": "Forskoðun",
