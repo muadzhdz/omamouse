@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.muadzhdz.omamouse",
   "name": "OmaMouse",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Mu'adz Hudzaifah",
   "license": "MIT",
   "description": "Mouse click and scroll wheel sounds for Omarchy. Eleven hardware sound profiles with distinct left/right clicks, per-mouse scroll wheels, and independent click and scroll volume controls.",

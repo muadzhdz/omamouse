@@ -46,6 +46,7 @@ Then install the pointer-only `udev` rule shown in [Requirements & Permissions](
 - **Left-click** the mouse icon in the top bar to open or close the OmaMouse panel.
 - **Right-click** the icon to mute or unmute immediately (the icon dims while muted).
 - Select any soundpack to switch immediately and hear a click-and-scroll preview.
+- Toggle **Mute scroll** to silence scroll-wheel sounds and hide the scroll slider while keeping clicks active.
 - Adjust **Click** and **Scroll** volumes independently (`0–100%`).
 - Keyboard navigation inside the panel: `↑` / `↓` to move, `←` / `→` on sliders, `Enter` to select, `Esc` to close.
 
@@ -61,6 +62,7 @@ Edit settings from the CLI (written inline to `~/.config/omarchy/shell.json`):
 
 ```sh
 omarchy bar set io.github.muadzhdz.omamouse soundpack razer-orochi-v2
+omarchy bar set io.github.muadzhdz.omamouse scrollEnabled true
 omarchy bar set io.github.muadzhdz.omamouse clickVolume 80
 omarchy bar set io.github.muadzhdz.omamouse scrollVolume 65
 ```
@@ -70,6 +72,8 @@ Or drive the service via IPC:
 ```sh
 omarchy-shell omamouse status
 omarchy-shell omamouse toggle
+omarchy-shell omamouse toggleScroll
+omarchy-shell omamouse setScroll false
 omarchy-shell omamouse soundpack logitech-mx-master-3
 omarchy-shell omamouse clickVolume 80
 omarchy-shell omamouse scrollVolume 65
