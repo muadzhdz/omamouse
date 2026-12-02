@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Âm thanh",
+  "toggle.scroll": "Tắt tiếng cuộn",
   "volume.click": "Nhấp · %1%",
   "volume.scroll": "Cuộn · %1%",
   "button.preview": "Nghe thử",

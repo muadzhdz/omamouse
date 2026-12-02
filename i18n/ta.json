@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "ஒலி",
+  "toggle.scroll": "உருட்டல் ஒலியடக்கு",
   "volume.click": "கிளிக் · %1%",
   "volume.scroll": "உருட்டல் · %1%",
   "button.preview": "முன்னோட்டம்",

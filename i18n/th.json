@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "เสียง",
+  "toggle.scroll": "ปิดเสียงเลื่อน",
   "volume.click": "คลิก · %1%",
   "volume.scroll": "เลื่อน · %1%",
   "button.preview": "ทดลองฟัง",

@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "الصوت",
+  "toggle.scroll": "كتم التمرير",
   "volume.click": "النقر · %1%",
   "volume.scroll": "التمرير · %1%",
   "button.preview": "معاينة",

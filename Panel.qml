@@ -26,6 +26,7 @@ Panel {
   property bool shuttingDown: false
 
   readonly property bool soundEnabled: service ? service.soundEnabled : ipcState.enabled === true
+  readonly property bool scrollEnabled: service ? service.scrollEnabled : ipcState.scrollEnabled !== false
   readonly property string soundpack: service ? service.packSlug : String(ipcState.soundpack || "")
   readonly property int clickVolume: service ? service.clickVolume
     : (ipcStatusKnown ? Model.normalizeVolume(ipcState.clickVolume, Model.DEFAULTS.clickVolume) : Model.DEFAULTS.clickVolume)
@@ -44,11 +45,11 @@ Panel {
   readonly property string engineState: service ? service.engineState : String(ipcState.engine || "")
   readonly property string engineProblem: service ? service.engineProblem : String(ipcState.engineProblem || "")
 
-  readonly property int listStart: 1
+  readonly property int listStart: 2
   readonly property int clickVolumeCursor: listStart + packRows.length
-  readonly property int scrollVolumeCursor: clickVolumeCursor + 1
-  readonly property int previewCursor: scrollVolumeCursor + 1
-  property int cursor: 1
+  readonly property int scrollVolumeCursor: scrollEnabled ? clickVolumeCursor + 1 : -1
+  readonly property int previewCursor: scrollEnabled ? clickVolumeCursor + 2 : clickVolumeCursor + 1
+  property int cursor: 2
   property int keyboardClickVolume: -1
   property int keyboardScrollVolume: -1
 
@@ -81,6 +82,12 @@ Panel {
     })
   }
 
+  onScrollEnabledChanged: {
+    Qt.callLater(function() {
+      root.cursor = Math.max(0, Math.min(root.previewCursor, root.cursor))
+    })
+  }
+
   function moveCursor(dx, dy) {
     if (dx !== 0 && cursor === clickVolumeCursor) {
       keyboardClickVolume = Model.normalizeVolume(
@@ -89,7 +96,7 @@ Panel {
       )
       return
     }
-    if (dx !== 0 && cursor === scrollVolumeCursor) {
+    if (dx !== 0 && scrollEnabled && cursor === scrollVolumeCursor) {
       keyboardScrollVolume = Model.normalizeVolume(
         (keyboardScrollVolume < 0 ? scrollVolume : keyboardScrollVolume) + dx * 5,
         Model.DEFAULTS.scrollVolume
@@ -104,6 +111,7 @@ Panel {
 
   function activateCursor() {
     if (cursor === 0) setEnabled(!soundEnabled)
+    else if (cursor === 1) setScrollEnabled(!scrollEnabled)
     else if (cursor >= listStart && cursor < clickVolumeCursor) activatePack(cursor - listStart)
     else if (cursor === previewCursor) preview()
   }
@@ -142,6 +150,11 @@ Panel {
   function setEnabled(on) {
     if (service) service.setEnabled(on)
     else callIpc(on ? "enable" : "disable")
+  }
+
+  function setScrollEnabled(on) {
+    if (service) service.setScrollEnabled(on)
+    else callIpc("setScroll", on ? "true" : "false")
   }
 
   function setSoundpack(slug) {
@@ -292,12 +305,12 @@ Panel {
 
       Column {
         id: content
-        readonly property real fixedHeight: heading.height + enabledToggle.height
+        readonly property real fixedHeight: heading.height + enabledToggle.height + scrollToggle.height
           + clickVolumeCaption.height + clickSlider.height
-          + scrollVolumeCaption.height + scrollSlider.height
+          + (root.scrollEnabled ? scrollVolumeCaption.height + scrollSlider.height : 0)
           + previewButton.height
           + (problemLabel.visible ? problemLabel.height : 0)
-          + spacing * (7 + (problemLabel.visible ? 1 : 0))
+          + spacing * (6 + (root.scrollEnabled ? 2 : 0) + (problemLabel.visible ? 1 : 0))
         width: parent.width
         spacing: Style.space(8)
 
@@ -318,6 +331,18 @@ Panel {
           fontFamily: root.contentFontFamily
 
           onClicked: root.setEnabled(!root.soundEnabled)
+        }
+
+        Toggle {
+          id: scrollToggle
+          width: parent.width
+          label: strings.t("toggle.scroll")
+          checked: !root.scrollEnabled
+          hasCursor: root.cursor === 1
+          foreground: root.contentForeground
+          fontFamily: root.contentFontFamily
+
+          onClicked: root.setScrollEnabled(!root.scrollEnabled)
         }
 
         ListView {
@@ -419,6 +444,7 @@ Panel {
 
         Text {
           id: scrollVolumeCaption
+          visible: root.scrollEnabled
           textFormat: Text.PlainText
           text: strings.t("volume.scroll").arg(Commons.I18n.formatNumber(Math.round(scrollSlider.liveValue)))
           color: root.cursor === root.scrollVolumeCursor ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.4)
@@ -429,6 +455,7 @@ Panel {
 
         PanelSlider {
           id: scrollSlider
+          visible: root.scrollEnabled
           width: parent.width
           bar: root.bar
           minimum: 0

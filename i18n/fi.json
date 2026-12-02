@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Ääni",
+  "toggle.scroll": "Mykistä vieritys",
   "volume.click": "Napsautus · %1%",
   "volume.scroll": "Vieritys · %1%",
   "button.preview": "Esikatselu",

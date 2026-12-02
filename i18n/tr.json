@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Ses",
+  "toggle.scroll": "Kaydırmayı sessize al",
   "volume.click": "Tıklama · %1%",
   "volume.scroll": "Kaydırma · %1%",
   "button.preview": "Önizleme",

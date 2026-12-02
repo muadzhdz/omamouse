@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Zvok",
+  "toggle.scroll": "Utišaj drsenje",
   "volume.click": "Klik · %1%",
   "volume.scroll": "Drsenje · %1%",
   "button.preview": "Predogled",

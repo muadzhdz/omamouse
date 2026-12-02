@@ -1,5 +1,6 @@
 var DEFAULTS = {
   enabled: true,
+  scrollEnabled: true,
   soundpack: "logitech-mx-master-3",
   clickVolume: 80,
   scrollVolume: 65

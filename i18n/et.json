@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Heli",
+  "toggle.scroll": "Vaigista kerimine",
   "volume.click": "Klõps · %1%",
   "volume.scroll": "Kerimine · %1%",
   "button.preview": "Eelvaade",

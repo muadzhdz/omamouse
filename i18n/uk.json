@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Звук",
+  "toggle.scroll": "Без звуку прокрутки",
   "volume.click": "Клік · %1%",
   "volume.scroll": "Прокрутка · %1%",
   "button.preview": "Попередній перегляд",

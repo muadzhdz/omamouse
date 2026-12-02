@@ -1,6 +1,7 @@
 {
   "panel.title": "OMAMOUSE",
   "toggle.label": "Som",
+  "toggle.scroll": "Silenciar deslocação",
   "volume.click": "Clique · %1%",
   "volume.scroll": "Deslocação · %1%",
   "button.preview": "Pré-visualizar",
