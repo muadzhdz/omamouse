@@ -23,6 +23,8 @@ PROC_ROOT = "/proc"
 RESCAN_S = 2.0
 SEAT_POLL_S = 0.05
 LOCK_POLL_S = 0.5
+LEASE_TTL_S = 1.5
+MAX_CLIENT_LINE = 128
 MAX_CLIENTS = 4
 MAX_ACCEPTS_PER_STEP = 16
 HI_RES_STEP = 120
@@ -492,21 +494,26 @@ class SeatMonitor:
 
         if need_lock:
             checked = self.seat_state_fn(True)
+            post = self.seat_state_fn(False)
             if (
                 checked is not None
+                and post is not None
                 and checked.get("session", "") == session_id
+                and post.get("session", "") == session_id
+                and checked.get("uid") == state.get("uid")
+                and post.get("uid") == checked.get("uid")
                 and checked.get("lock_verified") is True
             ):
                 self.last_lock_check = time.monotonic()
                 self.cached_locked = bool(checked.get("locked"))
                 self.cached_lock_session = session_id
                 self.cached_lock_verified = True
-                final_state = checked
+                final_state = dict(post, locked=self.cached_locked, lock_verified=True)
             else:
                 self.cached_locked = True
                 self.cached_lock_session = ""
                 self.cached_lock_verified = False
-                final_state = None if checked is None else dict(checked, locked=True, lock_verified=False)
+                final_state = None if post is None else dict(post, locked=True, lock_verified=False)
         else:
             final_state = dict(state, locked=self.cached_locked, lock_verified=True)
 
@@ -546,9 +553,11 @@ class RelayServer:
         peer_auth_fn=verify_peer_process,
         probe_fn=None,
         glob_fn=None,
+        lease_ttl_s=LEASE_TTL_S,
     ):
         self.socket_path = socket_path
         self.seat = seat
+        self.lease_ttl_s = lease_ttl_s
         self.lock_check_fn = lock_check_fn
         self.seat_state_fn = seat_state_fn or (
             lambda check_lock: read_active_seat(
@@ -638,9 +647,23 @@ class RelayServer:
             if not self.peer_auth_fn(client["pid"], client["uid"], self.seat_state):
                 self._drop_client(fd)
 
+    def _revoke_all_leases(self):
+        for client in self.clients.values():
+            client["lease_session"] = None
+            client["lease_until"] = 0.0
+
     def _sync_seat_state(self):
         state = self.seat_monitor.get_state()
         if state != self.seat_state:
+            prev_session = self.seat_state.get("session") if self.seat_state else None
+            next_session = state.get("session") if state else None
+            if (
+                state is None
+                or not state.get("lock_verified")
+                or state.get("locked")
+                or next_session != prev_session
+            ):
+                self._revoke_all_leases()
             self.seat_state = state
             self._evict_ineligible()
             self._broadcast_devices()
@@ -680,6 +703,41 @@ class RelayServer:
             if self._send_to(fd, payload):
                 client["last_report"] = report
 
+    def _handle_client_command(self, fd, line):
+        client = self.clients.get(fd)
+        if client is None:
+            return
+        try:
+            msg = json.loads(line)
+        except (ValueError, TypeError):
+            self._drop_client(fd)
+            return
+        if not isinstance(msg, dict):
+            self._drop_client(fd)
+            return
+        cmd = msg.get("cmd")
+        if cmd == "revoke" or (cmd == "lease" and msg.get("unlocked") is not True):
+            client["lease_session"] = None
+            client["lease_until"] = 0.0
+            return
+        if cmd == "lease" and msg.get("unlocked") is True:
+            state = self._sync_seat_state()
+            if (
+                state is None
+                or not state.get("lock_verified")
+                or state.get("locked")
+                or client["uid"] != state.get("uid")
+                or not self.peer_auth_fn(client["pid"], client["uid"], state)
+            ):
+                client["lease_session"] = None
+                client["lease_until"] = 0.0
+                self._drop_client(fd)
+                return
+            client["lease_session"] = state.get("session")
+            client["lease_until"] = time.monotonic() + self.lease_ttl_s
+            return
+        self._drop_client(fd)
+
     def broadcast_pointer(self, name, dev_id=None):
         state = self._sync_seat_state()
         if state is None or not state.get("lock_verified") or state.get("locked") or not self.clients:
@@ -687,10 +745,18 @@ class RelayServer:
         allowed = state.get("devices")
         if dev_id is not None and allowed and dev_id not in allowed:
             return
+        now = time.monotonic()
+        session_id = state.get("session")
         payload = (json.dumps({"evt": "pointer", "name": name}) + "\n").encode("utf-8")
         for fd in list(self.clients.keys()):
-            if fd in self.clients:
-                self._send_to(fd, payload)
+            client = self.clients.get(fd)
+            if client is None:
+                continue
+            if client["lease_session"] != session_id or now >= client["lease_until"]:
+                client["lease_session"] = None
+                client["lease_until"] = 0.0
+                continue
+            self._send_to(fd, payload)
 
     def accept_clients(self):
         state = self._sync_seat_state()
@@ -729,7 +795,15 @@ class RelayServer:
                     pass
                 continue
             fd = conn.fileno()
-            self.clients[fd] = {"sock": conn, "pid": pid, "uid": uid, "last_report": None}
+            self.clients[fd] = {
+                "sock": conn,
+                "pid": pid,
+                "uid": uid,
+                "last_report": None,
+                "lease_session": None,
+                "lease_until": 0.0,
+                "buf": bytearray(),
+            }
             report, payload = self._device_payload()
             if self._send_to(fd, payload) and fd in self.clients:
                 self.clients[fd]["last_report"] = report
@@ -788,8 +862,22 @@ class RelayServer:
                 except OSError:
                     self._drop_client(fd)
                     continue
-                if not data or len(data) >= 256:
+                if not data:
                     self._drop_client(fd)
+                    continue
+                buf = client["buf"]
+                buf.extend(data)
+                if len(buf) > MAX_CLIENT_LINE * 2:
+                    self._drop_client(fd)
+                    continue
+                while b"\n" in buf and fd in self.clients:
+                    idx = buf.index(b"\n")
+                    raw_line = bytes(buf[:idx])
+                    del buf[: idx + 1]
+                    if len(raw_line) > MAX_CLIENT_LINE:
+                        self._drop_client(fd)
+                        break
+                    self._handle_client_command(fd, raw_line.decode("utf-8", "replace"))
             elif fd in dev_fd_map:
                 dev = dev_fd_map[fd]
                 try:

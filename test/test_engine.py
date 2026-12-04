@@ -229,8 +229,21 @@ class EngineTests(unittest.TestCase):
             try:
                 conn1, _ = srv.accept()
                 conn1.settimeout(2.0)
+                deadline = time.monotonic() + 2.0
+                while client.sock is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                client.grant_lease()
+                lease_msg = json.loads(conn1.recv(1024).decode("utf-8").strip())
+                self.assertEqual(lease_msg, {"cmd": "lease", "unlocked": True})
+
                 client.set_paused(True)
-                self.assertEqual(conn1.recv(1024), b"")
+                raw = b""
+                while True:
+                    chunk = conn1.recv(1024)
+                    if not chunk:
+                        break
+                    raw += chunk
+                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke"})
                 conn1.close()
 
                 client.set_paused(False)

@@ -4,6 +4,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "system"))
@@ -251,6 +252,13 @@ class RelayTests(unittest.TestCase):
                 initial = json.loads(good_sock.recv(4096).decode("utf-8").strip())
                 self.assertEqual(initial["evt"], "devices")
 
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    good_sock.recv(4096)
+
+                good_sock.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+
                 server.broadcast_pointer("left_down", dev_id="13:99")
                 with self.assertRaises(socket.timeout):
                     good_sock.recv(4096)
@@ -353,6 +361,8 @@ class RelayTests(unittest.TestCase):
                 server.accept_clients()
                 self.assertEqual(len(server.clients), 1)
                 s2_ready.recv(4096)
+                s2_ready.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
                 server.broadcast_pointer("left_down", dev_id="13:73")
                 evt = json.loads(s2_ready.recv(4096).decode("utf-8").strip())
                 self.assertEqual(evt, {"evt": "pointer", "name": "left_down"})
@@ -363,6 +373,113 @@ class RelayTests(unittest.TestCase):
                     s2_early.close()
                 if s2_ready is not None:
                     s2_ready.close()
+                server.close()
+
+    def test_seat_switch_during_blocking_lock_query_discards_stale_snapshot(self):
+        current_uid = os.getuid()
+        active_session = ["1"]
+
+        def seat_fn(check_lock):
+            sid = active_session[0]
+            if not check_lock:
+                return {
+                    "seat": "seat0",
+                    "session": sid,
+                    "uid": current_uid,
+                    "devices": frozenset(("13:73",)),
+                    "locked": True,
+                    "lock_verified": False,
+                }
+            active_session[0] = "2"
+            return {
+                "seat": "seat0",
+                "session": sid,
+                "uid": current_uid,
+                "devices": frozenset(("13:73",)),
+                "locked": False,
+                "lock_verified": True,
+            }
+
+        monitor = omamouse_input.SeatMonitor(seat_fn, poll_s=0.05, lock_poll_s=0.5)
+        result = monitor.refresh_once(force_lock=True)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["session"], "2")
+        self.assertTrue(result["locked"])
+        self.assertFalse(result["lock_verified"])
+        self.assertFalse(monitor.cached_lock_verified)
+        self.assertEqual(monitor.cached_lock_session, "")
+
+    def test_lease_explicit_revoke_expiry_and_session_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            current_uid = os.getuid()
+            seat_box = [{
+                "seat": "seat0",
+                "session": "1",
+                "uid": current_uid,
+                "devices": frozenset(("13:73",)),
+                "locked": False,
+                "lock_verified": True,
+            }]
+
+            def seat_fn(check_lock):
+                base = dict(seat_box[0])
+                if not check_lock:
+                    base["locked"] = True
+                    base["lock_verified"] = False
+                return base
+
+            server = omamouse_input.RelayServer(
+                socket_path=sock_path,
+                seat_state_fn=seat_fn,
+                peer_auth_fn=lambda pid, uid, st: st is not None and st.get("lock_verified") and not st["locked"] and uid == st["uid"],
+                probe_fn=lambda p: (None, False),
+                glob_fn=lambda: [],
+                lease_ttl_s=0.15,
+            )
+            server.seat_monitor.refresh_once(force_lock=True)
+            server._sync_seat_state()
+            server.open_socket()
+            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                cli.connect(sock_path)
+                cli.settimeout(0.15)
+                server.accept_clients()
+                cli.recv(4096)
+
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli.recv(4096)
+
+                cli.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                evt = json.loads(cli.recv(4096).decode("utf-8").strip())
+                self.assertEqual(evt, {"evt": "pointer", "name": "left_down"})
+
+                cli.sendall(b'{"cmd":"revoke"}\n')
+                server.step(0.05)
+                server.broadcast_pointer("left_up", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli.recv(4096)
+
+                cli.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+                time.sleep(0.2)
+                server.broadcast_pointer("right_down", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli.recv(4096)
+
+                cli.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+                seat_box[0] = dict(seat_box[0], session="2")
+                server.seat_monitor.refresh_once(force_lock=True)
+                server._sync_seat_state()
+                server.broadcast_pointer("right_up", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli.recv(4096)
+            finally:
+                cli.close()
                 server.close()
 
 
