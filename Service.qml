@@ -35,6 +35,9 @@ Item {
   property bool lockKnown: false
   property int lockEpoch: 0
   property int lockProbeEpoch: 0
+  property int engineLockGen: -1
+  property int lockProbeGen: -1
+  property int verifiedUnlockGen: -1
   property bool lockProbeQueued: false
 
   property var auditionCallback: null
@@ -70,7 +73,7 @@ Item {
     return packs.length > 0 ? packs[0] : null
   }
   readonly property string packSlug: pack ? pack.slug : ""
-  readonly property bool shouldPause: !soundEnabled || !lockKnown || locked
+  readonly property bool shouldPause: !soundEnabled || !lockKnown || locked || engineLockGen < 0 || verifiedUnlockGen !== engineLockGen
 
   function send(msg) {
     if (engineProc.running) engineProc.write(JSON.stringify(msg) + "\n")
@@ -78,7 +81,11 @@ Item {
 
   function sendPause() {
     if (!engineReady) return
-    send({ cmd: "pause", value: shouldPause })
+    if (shouldPause) {
+      send({ cmd: "pause", value: true })
+    } else if (verifiedUnlockGen >= 0 && verifiedUnlockGen === engineLockGen) {
+      send({ cmd: "pause", value: false, lockGen: verifiedUnlockGen })
+    }
   }
 
   function revokeLeaseOnly() {
@@ -88,6 +95,7 @@ Item {
 
   function revokeLease(markLocked) {
     lockEpoch += 1
+    verifiedUnlockGen = -1
     if (markLocked === true) {
       locked = true
       lockKnown = true
@@ -98,9 +106,10 @@ Item {
   }
 
   function startLockProbe() {
-    if (!soundEnabled || lockProc.running) return
+    if (!soundEnabled || lockProc.running || engineLockGen < 0) return
     lockProbeQueued = false
     lockProbeEpoch = lockEpoch
+    lockProbeGen = engineLockGen
     lockProc.running = true
   }
 
@@ -109,13 +118,14 @@ Item {
     else if (revokeMode === "unknown") revokeLease(false)
     else if (revokeMode === "lease") revokeLeaseOnly()
     else lockEpoch += 1
-    if (!soundEnabled) return
+    if (!soundEnabled || engineLockGen < 0) return
     if (lockProc.running) {
       lockProbeQueued = true
       return
     }
     lockProbeQueued = false
     lockProbeEpoch = lockEpoch
+    lockProbeGen = engineLockGen
     lockProc.running = true
   }
 
@@ -140,6 +150,8 @@ Item {
       engineLastTick = Date.now()
     } else if (msg.evt === "ready") {
       engineReady = true
+      engineLockGen = typeof msg.lockGen === "number" ? msg.lockGen : 0
+      verifiedUnlockGen = -1
       engineLastTick = Date.now()
       engineStable.restart()
       sendPause()
@@ -147,10 +159,30 @@ Item {
       send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
       requestFreshLockCheck("unknown")
     } else if (msg.evt === "relayConnected") {
+      if (typeof msg.lockGen === "number" && msg.lockGen > engineLockGen) {
+        engineLockGen = msg.lockGen
+        verifiedUnlockGen = -1
+      }
       requestFreshLockCheck("fresh")
+    } else if (msg.evt === "lockGen") {
+      if (typeof msg.lockGen === "number" && msg.lockGen > engineLockGen) {
+        engineLockGen = msg.lockGen
+        verifiedUnlockGen = -1
+        requestFreshLockCheck("unknown")
+      }
     } else if (msg.evt === "shellLock") {
-      if (msg.locked === true) revokeLease(true)
-      else requestFreshLockCheck("unknown")
+      if (typeof msg.lockGen === "number" && msg.lockGen > engineLockGen) {
+        engineLockGen = msg.lockGen
+        verifiedUnlockGen = -1
+      }
+      if (msg.locked === true) {
+        lockEpoch += 1
+        verifiedUnlockGen = -1
+        locked = true
+        lockKnown = true
+      } else {
+        requestFreshLockCheck("unknown")
+      }
     } else if (msg.evt === "loaded") {
       audition.loaded(msg)
       if (msg.failed && msg.failed.length > 0)
@@ -379,6 +411,9 @@ Item {
       root.audition.reset()
       root.engineReady = false
       root.engineWanted = false
+      root.engineLockGen = -1
+      root.verifiedUnlockGen = -1
+      root.lockKnown = false
       engineStable.stop()
       if (!root.soundEnabled) return
       if (root.engineAttempts >= 5) {
@@ -428,18 +463,22 @@ Item {
     command: ["timeout", "2", "python3", "-I", "-u", root.pluginDir + "/engine.py", "--check-lock"]
 
     onExited: function(exitCode) {
-      var stale = root.lockProbeEpoch !== root.lockEpoch
+      var stale = root.lockProbeEpoch !== root.lockEpoch || root.lockProbeGen !== root.engineLockGen || root.engineLockGen < 0
       var queued = root.lockProbeQueued
       root.lockProbeQueued = false
       if (exitCode === 0) {
+        root.verifiedUnlockGen = -1
         root.locked = true
         root.lockKnown = true
         root.send({ cmd: "lease", unlocked: false, locked: true })
       } else if (exitCode === 1 && !stale && root.soundEnabled) {
+        root.verifiedUnlockGen = root.lockProbeGen
         root.locked = false
         root.lockKnown = true
-        root.send({ cmd: "lease", unlocked: true })
+        root.send({ cmd: "pause", value: false, lockGen: root.lockProbeGen })
+        root.send({ cmd: "lease", unlocked: true, lockGen: root.lockProbeGen })
       } else {
+        root.verifiedUnlockGen = -1
         root.lockKnown = false
         root.send({ cmd: "lease", unlocked: false, locked: false })
         if (stale && root.soundEnabled) queued = true
