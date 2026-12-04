@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import random
+import re
 import select
 import socket
 import subprocess
@@ -30,8 +31,17 @@ BANK_DECODE_TIMEOUT_S = 15.0
 FFMPEG_STDERR_CAP = 4096
 DEFAULT_SOCKET = "/run/omamouse/events.sock"
 MAX_RELAY_LINE = 4096
+MAX_SHELL_LOG_LINE = 8192
 MAX_PACKS = 128
 MAX_SCAN_ENTRIES = 512
+
+IN_NONBLOCK = 0x800
+IN_CLOEXEC = 0x80000
+IN_MODIFY = 0x00000002
+IN_ATTRIB = 0x00000004
+IN_DELETE_SELF = 0x00000400
+IN_MOVE_SELF = 0x00000800
+SHELL_LOCK_RE = re.compile(r"\bDEBUG qml: omarchy lock \S+ (.+)$")
 
 PA_STREAM_PLAYBACK = 1
 PA_SAMPLE_S16LE = 3
@@ -922,6 +932,214 @@ def serve(lines, mixer, watcher, emit, loader=None):
             loader.stop()
 
 
+def parse_shell_lock_line(line):
+    match = SHELL_LOCK_RE.search(line)
+    if not match:
+        return None
+    event = match.group(1).strip()
+    if event.startswith(("lock-requested", "lock-pending:", "lock-stranded:", "session-locked=true", "secure=true")):
+        return "locked"
+    if event.startswith(("unlocked", "lock-denied:", "session-locked=false", "secure=false")):
+        return "unlocked"
+    return None
+
+
+def resolve_shell_log_path(ppid=None, runtime_dir=None):
+    pid = os.getppid() if ppid is None else ppid
+    base = runtime_dir if runtime_dir is not None else (os.environ.get("XDG_RUNTIME_DIR") or ("/run/user/%d" % os.getuid()))
+    if not base or pid <= 1:
+        return None
+    qs_root = os.path.realpath(os.path.join(base, "quickshell"))
+    candidate = os.path.join(base, "quickshell", "by-pid", str(pid), "log.log")
+    resolved = os.path.realpath(candidate)
+    try:
+        if os.path.commonpath([qs_root, resolved]) != qs_root:
+            return None
+    except ValueError:
+        return None
+    return resolved
+
+
+def check_session_lock(run_fn=subprocess.run):
+    try:
+        comp = run_fn(
+            ["omarchy-hyprland-session-locked"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=0.6,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 2
+    if comp.returncode == 0:
+        return 0
+    if comp.returncode != 1:
+        return 2
+    try:
+        shell_proc = run_fn(
+            ["omarchy-shell", "lock", "isLocked"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=0.6,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 2
+    if shell_proc.returncode != 0:
+        return 2
+    answer = shell_proc.stdout.decode("utf-8", "replace").strip().lower()
+    if answer == "true":
+        return 0
+    if answer == "false":
+        return 1
+    return 2
+
+
+def _load_inotify_libc():
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        return libc
+    except (OSError, AttributeError):
+        return None
+
+
+class ShellLockWatcher:
+    def __init__(self, log_path_fn, on_lock, on_unlock):
+        self.log_path_fn = log_path_fn
+        self.on_lock = on_lock
+        self.on_unlock = on_unlock
+        self.stopping = False
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        self.thread = threading.Thread(target=self._run, name="omamouse-lockwatch", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.stopping = True
+        try:
+            os.write(self.wake_w, b"x")
+        except OSError:
+            pass
+        if self.thread.is_alive():
+            self.thread.join(1.0)
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _dispatch(self, raw_line):
+        state = parse_shell_lock_line(raw_line.decode("utf-8", "replace"))
+        if state == "locked":
+            self.on_lock()
+        elif state == "unlocked":
+            self.on_unlock()
+
+    def _drain_fd(self, fd, buf):
+        while not self.stopping:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                return False
+            if not chunk:
+                return True
+            buf.extend(chunk)
+            while b"\n" in buf:
+                idx = buf.index(b"\n")
+                raw_line = bytes(buf[:idx])
+                del buf[: idx + 1]
+                if len(raw_line) <= MAX_SHELL_LOG_LINE:
+                    self._dispatch(raw_line)
+            if len(buf) > MAX_SHELL_LOG_LINE:
+                buf.clear()
+        return True
+
+    def _run(self):
+        libc = _load_inotify_libc()
+        mask = IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF
+        while not self.stopping:
+            path = self.log_path_fn()
+            if not path or not os.path.isfile(path):
+                try:
+                    r, _, _ = select.select([self.wake_r], [], [], 0.25)
+                    if self.wake_r in r:
+                        os.read(self.wake_r, 64)
+                except (OSError, ValueError):
+                    pass
+                continue
+            fd = -1
+            ifd = -1
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+                st = os.fstat(fd)
+                ino = st.st_ino
+                os.lseek(fd, 0, os.SEEK_END)
+                if libc is not None:
+                    cand = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+                    if cand >= 0:
+                        wd = libc.inotify_add_watch(cand, path.encode("utf-8", "surrogateescape"), mask)
+                        if wd >= 0:
+                            ifd = cand
+                        else:
+                            os.close(cand)
+                buf = bytearray()
+                if not self._drain_fd(fd, buf):
+                    continue
+                while not self.stopping:
+                    watch = [self.wake_r] + ([ifd] if ifd >= 0 else [])
+                    timeout = 0.5 if ifd >= 0 else 0.1
+                    try:
+                        readable, _, _ = select.select(watch, [], [], timeout)
+                    except (OSError, ValueError):
+                        break
+                    if self.wake_r in readable:
+                        try:
+                            os.read(self.wake_r, 64)
+                        except OSError:
+                            pass
+                        break
+                    if ifd >= 0 and ifd in readable:
+                        try:
+                            os.read(ifd, 4096)
+                        except OSError:
+                            pass
+                    try:
+                        cur_st = os.stat(path)
+                    except OSError:
+                        break
+                    if cur_st.st_ino != ino:
+                        break
+                    try:
+                        pos = os.lseek(fd, 0, os.SEEK_CUR)
+                    except OSError:
+                        break
+                    if cur_st.st_size < pos:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        buf.clear()
+                    if not self._drain_fd(fd, buf):
+                        break
+            except OSError:
+                pass
+            finally:
+                if ifd >= 0:
+                    try:
+                        os.close(ifd)
+                    except OSError:
+                        pass
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) >= 3 and args[0] == "--list-packs":
@@ -929,6 +1147,8 @@ def main(argv=None):
             sys.stdout.write(cfg_path + "\n")
         sys.stdout.flush()
         return 0
+    if len(args) >= 1 and args[0] == "--check-lock":
+        return check_session_lock()
 
     try:
         lib = load_pulse()
@@ -947,16 +1167,28 @@ def main(argv=None):
     mixer = Mixer(lib, emit)
     relay = RelayClient(mixer, emit)
     loader = SoundLoader(mixer, emit)
+
+    def on_shell_lock():
+        mixer.set_paused(True)
+        relay.set_paused(True)
+        emit({"evt": "shellLock", "locked": True})
+
+    def on_shell_unlock():
+        emit({"evt": "shellLock", "locked": False})
+
+    lock_watcher = ShellLockWatcher(resolve_shell_log_path, on_shell_lock, on_shell_unlock)
     mixer.set_paused(True)
     relay.set_paused(True)
     mixer.start()
     relay.start()
     loader.start()
+    lock_watcher.start()
     emit({"evt": "ready"})
     try:
         serve(iter(sys.stdin.readline, ""), mixer, relay, emit, loader=loader)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
+    lock_watcher.stop()
     loader.stop()
     relay.stop()
     mixer.stop()
