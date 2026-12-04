@@ -472,10 +472,13 @@ Item {
         root.lockKnown = true
         root.send({ cmd: "lease", unlocked: false, locked: true })
       } else if (exitCode === 1 && !stale && root.soundEnabled) {
+        var wasPaused = root.shouldPause
         root.verifiedUnlockGen = root.lockProbeGen
         root.locked = false
         root.lockKnown = true
-        root.send({ cmd: "pause", value: false, lockGen: root.lockProbeGen })
+        if (wasPaused && !root.shouldPause) {
+          root.send({ cmd: "pause", value: false, lockGen: root.lockProbeGen })
+        }
         root.send({ cmd: "lease", unlocked: true, lockGen: root.lockProbeGen })
       } else {
         root.verifiedUnlockGen = -1
