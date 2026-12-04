@@ -653,6 +653,7 @@ class RelayClient:
         self.lock = threading.Lock()
         self.stopping = False
         self.paused = False
+        self.control_seq = 0
         self.force_rescan = threading.Event()
         self.last_report = None
         self.sock = None
@@ -671,27 +672,34 @@ class RelayClient:
 
     def grant_lease(self):
         with self.lock:
-            if self.paused or self.stopping:
+            if self.paused or self.stopping or self.sock is None:
                 return
-            sock = self.sock
-        self._send_control(sock, b'{"cmd":"lease","unlocked":true}\n')
+            self.control_seq += 1
+            payload = (json.dumps({"cmd": "lease", "unlocked": True, "seq": self.control_seq}) + "\n").encode("utf-8")
+            self._send_control(self.sock, payload)
 
-    def revoke_lease(self):
+    def revoke_lease(self, lock=False):
         with self.lock:
-            sock = self.sock
-        self._send_control(sock, b'{"cmd":"revoke"}\n')
+            self.control_seq += 1
+            if self.sock is not None:
+                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": bool(lock)}) + "\n").encode("utf-8")
+                self._send_control(self.sock, payload)
 
-    def set_paused(self, paused):
+    def set_paused(self, paused, lock=False):
         next_paused = bool(paused)
         with self.lock:
             self.paused = next_paused
-            sock = self.sock
-        if next_paused and sock is not None:
-            self._send_control(sock, b'{"cmd":"revoke"}\n')
-            try:
-                sock.close()
-            except OSError:
-                pass
+            if next_paused:
+                self.control_seq += 1
+                sock = self.sock
+                self.sock = None
+                if sock is not None:
+                    payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
+                    self._send_control(sock, payload)
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
         self.force_rescan.set()
 
     def request_rescan(self):
@@ -700,14 +708,17 @@ class RelayClient:
     def stop(self):
         with self.lock:
             self.stopping = True
+            self.control_seq += 1
             sock = self.sock
+            self.sock = None
+            if sock is not None:
+                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
+                self._send_control(sock, payload)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
         self.force_rescan.set()
-        if sock is not None:
-            self._send_control(sock, b'{"cmd":"revoke"}\n')
-            try:
-                sock.close()
-            except OSError:
-                pass
 
     def _emit_devices(self, count, names, permission_denied):
         report = (count, tuple(names), permission_denied)
@@ -766,10 +777,17 @@ class RelayClient:
                 self.force_rescan.wait(RESCAN_S)
                 continue
             with self.lock:
-                self.sock = sock
                 connected = not self.paused and not self.stopping
-            if connected:
-                self.emit({"evt": "relayConnected"})
+                if connected:
+                    self.sock = sock
+                    self.control_seq = 0
+            if not connected:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                continue
+            self.emit({"evt": "relayConnected"})
             buf = bytearray()
             try:
                 while not self.stopping and not self.paused:
@@ -801,11 +819,12 @@ class RelayClient:
                         buf.clear()
             finally:
                 with self.lock:
-                    self.sock = None
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+                    if self.sock is sock:
+                        self.sock = None
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
                 if not self.stopping and not self.paused:
                     self._emit_devices(0, [], True)
                     self.force_rescan.wait(0.5)
@@ -918,7 +937,7 @@ def serve(lines, mixer, watcher, emit, loader=None):
                         watcher.grant_lease()
                 else:
                     if hasattr(watcher, "revoke_lease"):
-                        watcher.revoke_lease()
+                        watcher.revoke_lease(lock=msg.get("locked") is True)
             elif cmd == "audition" and isinstance(msg.get("event"), str):
                 mixer.trigger(msg["event"], preview=True)
             elif cmd == "cancelPreview":
@@ -1170,7 +1189,7 @@ def main(argv=None):
 
     def on_shell_lock():
         mixer.set_paused(True)
-        relay.set_paused(True)
+        relay.set_paused(True, lock=True)
         emit({"evt": "shellLock", "locked": True})
 
     def on_shell_unlock():

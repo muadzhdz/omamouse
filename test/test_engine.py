@@ -235,7 +235,7 @@ class EngineTests(unittest.TestCase):
                     time.sleep(0.01)
                 client.grant_lease()
                 lease_msg = json.loads(conn1.recv(1024).decode("utf-8").strip())
-                self.assertEqual(lease_msg, {"cmd": "lease", "unlocked": True})
+                self.assertEqual(lease_msg, {"cmd": "lease", "unlocked": True, "seq": 1})
 
                 client.set_paused(True)
                 raw = b""
@@ -244,7 +244,7 @@ class EngineTests(unittest.TestCase):
                     if not chunk:
                         break
                     raw += chunk
-                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke"})
+                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke", "seq": 2, "lock": True})
                 conn1.close()
 
                 events.clear()
@@ -261,7 +261,7 @@ class EngineTests(unittest.TestCase):
                 client.grant_lease()
                 conn2.settimeout(2.0)
                 fresh_lease = json.loads(conn2.recv(1024).decode("utf-8").strip())
-                self.assertEqual(fresh_lease, {"cmd": "lease", "unlocked": True})
+                self.assertEqual(fresh_lease, {"cmd": "lease", "unlocked": True, "seq": 1})
                 conn2.close()
             finally:
                 client.stop()
@@ -421,7 +421,10 @@ class EngineTests(unittest.TestCase):
                 while relay.sock is None and time.monotonic() < deadline:
                     time.sleep(0.01)
                 relay.grant_lease()
-                self.assertEqual(json.loads(conn.recv(1024).decode("utf-8").strip()), {"cmd": "lease", "unlocked": True})
+                self.assertEqual(
+                    json.loads(conn.recv(1024).decode("utf-8").strip()),
+                    {"cmd": "lease", "unlocked": True, "seq": 1},
+                )
 
                 time.sleep(0.05)
                 with open(log_path, "a", encoding="utf-8") as fp:
@@ -435,7 +438,7 @@ class EngineTests(unittest.TestCase):
                     if not chunk:
                         break
                     raw += chunk
-                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke"})
+                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke", "seq": 2, "lock": True})
                 self.assertTrue(mixer.paused)
                 self.assertTrue(relay.paused)
                 conn.close()
@@ -450,6 +453,73 @@ class EngineTests(unittest.TestCase):
                 watcher.stop()
                 relay.stop()
                 relay.thread.join(1.0)
+                srv.close()
+
+    def test_relay_client_serializes_concurrent_grants_and_lock_revocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(2.0)
+
+            class StubMixer:
+                def trigger(self, name, preview=False):
+                    return True
+
+            client = engine.RelayClient(StubMixer(), lambda _: None, socket_path=sock_path)
+            client.start()
+            try:
+                conn, _ = srv.accept()
+                conn.settimeout(2.0)
+                deadline = time.monotonic() + 2.0
+                while client.sock is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+
+                received = bytearray()
+
+                def read_all():
+                    while True:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        received.extend(chunk)
+
+                reader = threading.Thread(target=read_all)
+                reader.start()
+
+                stop_grants = threading.Event()
+                started = threading.Event()
+
+                def spam_grants():
+                    started.set()
+                    for _ in range(500):
+                        if stop_grants.is_set():
+                            break
+                        client.grant_lease()
+                        time.sleep(0.0001)
+
+                t = threading.Thread(target=spam_grants)
+                t.start()
+                self.assertTrue(started.wait(1.0))
+                time.sleep(0.005)
+                client.set_paused(True, lock=True)
+                stop_grants.set()
+                t.join(1.0)
+                reader.join(2.0)
+                conn.close()
+
+                frames = [json.loads(line) for line in received.decode("utf-8").splitlines() if line.strip()]
+                self.assertGreaterEqual(len(frames), 1)
+                seqs = [f["seq"] for f in frames]
+                self.assertEqual(seqs, list(range(1, len(frames) + 1)))
+                self.assertEqual(frames[-1]["cmd"], "revoke")
+                self.assertTrue(frames[-1]["lock"])
+                for f in frames[:-1]:
+                    self.assertEqual(f["cmd"], "lease")
+            finally:
+                client.stop()
+                client.thread.join(1.0)
                 srv.close()
 
 

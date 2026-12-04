@@ -608,6 +608,57 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(result["lock_verified"])
         self.assertTrue(monitor.cached_locked)
 
+    def test_relay_rejects_stale_seq_and_drops_client_on_lock_revocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            current_uid = os.getuid()
+            seat_state = {
+                "seat": "seat0",
+                "session": "1",
+                "uid": current_uid,
+                "devices": frozenset(("13:73",)),
+                "locked": False,
+                "lock_verified": True,
+            }
+
+            def seat_fn(check_lock):
+                base = dict(seat_state)
+                if not check_lock:
+                    base["locked"] = True
+                    base["lock_verified"] = False
+                return base
+
+            server = omamouse_input.RelayServer(
+                socket_path=sock_path,
+                seat_state_fn=seat_fn,
+                peer_auth_fn=lambda pid, uid, st: st is not None and st.get("lock_verified") and not st["locked"] and uid == st["uid"],
+                probe_fn=lambda p: (None, False),
+                glob_fn=lambda: [],
+            )
+            server.seat_monitor.refresh_once(force_lock=True)
+            server._sync_seat_state()
+            server.open_socket()
+            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                cli.connect(sock_path)
+                cli.settimeout(0.15)
+                server.accept_clients()
+                cli.recv(4096)
+
+                cli.sendall(b'{"cmd":"revoke","seq":2,"lock":false}\n{"cmd":"lease","unlocked":true,"seq":1}\n')
+                server.step(0.05)
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli.recv(4096)
+
+                cli.sendall(b'{"cmd":"revoke","seq":3,"lock":true}\n{"cmd":"lease","unlocked":true,"seq":4}\n')
+                server.step(0.05)
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(cli.recv(4096), b"")
+            finally:
+                cli.close()
+                server.close()
+
 
 if __name__ == "__main__":
     unittest.main()
