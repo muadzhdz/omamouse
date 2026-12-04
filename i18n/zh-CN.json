@@ -7,7 +7,7 @@
   "button.preview": "试听",
   "tooltip.on": "OmaMouse 已开启",
   "tooltip.off": "OmaMouse 已关闭",
-  "error.permission": "需要指针只读规则",
+  "error.permission": "需要配置指针中继服务",
   "error.connecting": "正在连接…",
   "error.starting": "正在启动…",
   "error.nopacks": "未找到音效包",

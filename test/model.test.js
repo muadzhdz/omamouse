@@ -33,6 +33,10 @@ test("parsePacks orders bundled mice cleanly and deduplicates user overrides", (
   }
   const capped = Model.parsePacks(manyLines.join("\n"))
   assert.equal(capped.length, Model.MAX_PACKS)
+
+  const huge = "/user/soundpacks/pack-a/config.json\n".repeat(2000)
+  const bounded = Model.parsePacks(huge)
+  assert.equal(bounded.length, 1)
 })
 
 test("normalizePackConfig rejects traversal paths and keeps valid entries", () => {

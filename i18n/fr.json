@@ -7,7 +7,7 @@
   "button.preview": "Aperçu",
   "tooltip.on": "OmaMouse activé",
   "tooltip.off": "OmaMouse désactivé",
-  "error.permission": "Règle de lecture du pointeur requise",
+  "error.permission": "Configuration du relais pointeur requise",
   "error.connecting": "Connexion…",
   "error.starting": "Démarrage…",
   "error.nopacks": "Aucun pack audio",

@@ -7,7 +7,7 @@
   "button.preview": "Náhľad",
   "tooltip.on": "OmaMouse zapnuté",
   "tooltip.off": "OmaMouse vypnuté",
-  "error.permission": "Vyžaduje pravidlo čítania ukazovateľa",
+  "error.permission": "Vyžaduje nastavenie služby ukazovateľa",
   "error.connecting": "Pripájanie…",
   "error.starting": "Spúšťanie…",
   "error.nopacks": "Žiadne zvukové balíky",

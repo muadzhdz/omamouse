@@ -7,7 +7,7 @@
   "button.preview": "Vorschau",
   "tooltip.on": "OmaMouse an",
   "tooltip.off": "OmaMouse aus",
-  "error.permission": "Leseregel für Zeiger erforderlich",
+  "error.permission": "Zeiger-Relay muss eingerichtet werden",
   "error.connecting": "Verbinden…",
   "error.starting": "Starten…",
   "error.nopacks": "Keine Soundpakete",

@@ -7,7 +7,7 @@
   "button.preview": "תצוגה מקדימה",
   "tooltip.on": "OmaMouse פעיל",
   "tooltip.off": "OmaMouse כבוי",
-  "error.permission": "נדרש כלל קריאה למצביע",
+  "error.permission": "נדרשת הגדרת ממסר מצביע",
   "error.connecting": "מתחבר…",
   "error.starting": "מפעיל…",
   "error.nopacks": "אין חבילות צליל",

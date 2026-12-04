@@ -7,7 +7,7 @@
   "button.preview": "Попередній перегляд",
   "tooltip.on": "OmaMouse увімк.",
   "tooltip.off": "OmaMouse вимк.",
-  "error.permission": "Потрібне правило читання вказівника",
+  "error.permission": "Потрібне налаштування служби вказівника",
   "error.connecting": "Підключення…",
   "error.starting": "Запуск…",
   "error.nopacks": "Немає звукових пакетів",

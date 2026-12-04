@@ -7,7 +7,7 @@
   "button.preview": "Forhåndsvisning",
   "tooltip.on": "OmaMouse på",
   "tooltip.off": "OmaMouse av",
-  "error.permission": "Krever leseregel for peker",
+  "error.permission": "Krever oppsett av pekerrelé",
   "error.connecting": "Kobler til…",
   "error.starting": "Starter…",
   "error.nopacks": "Ingen lydpakker",

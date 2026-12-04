@@ -6,7 +6,7 @@ Mouse click and scroll wheel sounds for the Omarchy Quattro shell.
 
 OmaMouse plays recorded click, release, middle-click, side-button, and scroll-wheel feedback across 11 mouse profiles — from ergonomic and gaming mice to standard, budget, and silent models. Each bundled profile has distinct left/right button voicing and its own dedicated scroll wheel recording.
 
-No `input` group membership, no systemd daemon, and no compiled binary. Follows Omarchy's active theme and all 50 Omarchy languages live.
+No `input` group membership, no desktop-user `/dev/input` access, and no compiled binary. Follows Omarchy's active theme and all 50 Omarchy languages live.
 
 ## Requirements & Permissions
 
@@ -14,38 +14,57 @@ No `input` group membership, no systemd daemon, and no compiled binary. Follows 
 - **Python 3** (standard library only — no third-party Python packages and no compiled binaries)
 - **`libpulse-simple.so.0`** (provided by PipeWire on Omarchy)
 - **`ffmpeg`** (optional, already shipped with Omarchy, used only if custom user soundpacks contain OGG/MP3/FLAC)
-- **Pointer-only read-only `udev` ACL rule** so a dedicated `omamouse` group receives read-only (`r--`) access to mouse and touchpad `evdev` nodes while denying write access and keeping all keyboards locked to `root:input`:
+- **Sandboxed read-only pointer relay (`omamouse-input.service`)**: a dedicated unprivileged system account (`omamouse`, never your login user) receives read-only (`r--`) POSIX ACL access to non-keyboard pointer `evdev` nodes and forwards only abstract click/scroll names over `/run/omamouse/events.sock` to the active `seat0` user UID (`SO_PEERCRED`):
 
 ```sh
 sudo groupadd -rf omamouse
-sudo usermod -aG omamouse "$USER"
+id omamouse >/dev/null 2>&1 || sudo useradd -r -M -s /usr/bin/nologin -g omamouse omamouse
+sudo install -Dm755 \
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse_input.py \
+  /usr/local/libexec/omamouse-input
+sudo install -Dm644 \
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse-input.service \
+  /etc/systemd/system/omamouse-input.service
 sudo install -Dm644 \
   ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-readonly.rules \
   /etc/udev/rules.d/70-omamouse-readonly.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=input
+sudo systemctl daemon-reload
+sudo systemctl enable --now omamouse-input.service
 ```
 
-Log out and back in once so your session picks up the new `omamouse` group membership.
+Fresh installs take effect immediately without adding your user to any group or rebooting.
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
-If you previously installed the legacy `1.0.0` `uaccess` rule, remove it and install the new read-only rule, then **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` recreates the device nodes and clears the sticky `uaccess` tag from `/run/udev/data/`:
+If you previously installed the legacy `1.0.0` `uaccess` rule or added your login user to the `omamouse` group, remove both before enabling the sandboxed relay, then **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` recreates the device nodes and clears any sticky `uaccess` tag from `/run/udev/data/`:
 
 ```sh
 sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules
+sudo gpasswd -d "$USER" omamouse 2>/dev/null || true
 sudo groupadd -rf omamouse
-sudo usermod -aG omamouse "$USER"
+id omamouse >/dev/null 2>&1 || sudo useradd -r -M -s /usr/bin/nologin -g omamouse omamouse
+sudo install -Dm755 \
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse_input.py \
+  /usr/local/libexec/omamouse-input
+sudo install -Dm644 \
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse-input.service \
+  /etc/systemd/system/omamouse-input.service
 sudo install -Dm644 \
   ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-readonly.rules \
   /etc/udev/rules.d/70-omamouse-readonly.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=input
+sudo systemctl daemon-reload
+sudo systemctl enable --now omamouse-input.service
 ```
 
-After replugging/rebooting, verify effective permissions and udev tags on every connected non-keyboard pointer node — each must show `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-` entry, and **no** `uaccess` in `TAGS`:
+After replugging/rebooting, verify that your login user is not in `omamouse` or `input`, `omamouse-input.service` is active, and every connected non-keyboard pointer node shows `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-`, and **no** `uaccess` in `TAGS`:
 
 ```sh
+id -nG
+systemctl is-active omamouse-input.service
 for dev in /dev/input/event*; do
   props=$(udevadm info -q property "$dev" 2>/dev/null)
   case "$props" in
@@ -60,10 +79,11 @@ done
 
 ### Privilege Boundary & Privacy
 
-- `udev/70-omamouse-readonly.rules` enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, drops `uaccess` (`TAG-="uaccess"`), and replaces the device ACL with a strict read-only POSIX ACL (`u::rw,g::rw,g:omamouse:r,o::-`) via `setfacl --set=...`, so keyboard devices stay inaccessible and pointer devices cannot be written to.
-- `Service.qml` discovers only regular `config.json` files (`-type f`) and reads them asynchronously with a 2-second timeout and 64 KiB byte cap (`timeout 2 head -c 65537`), and `Model.js` enforces strict pack-count, config-size, event-key, and entry limits before passing sound maps to the engine so oversized or non-regular configs cannot stall lock-screen pause handling on the shell thread.
-- `engine.py` opens pointer nodes `O_RDONLY`, confines custom sound files to their soundpack directory via `realpath` containment, enforces file size, duration, memory, and decode-time limits, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
-- `engine.py` runs as a supervised child of `omarchy-shell` (no standalone daemon) and exits when the plugin is disabled or the shell closes.
+- Your desktop user account never has read or write access to `/dev/input/event*` and cannot write to pointer devices or call `EVIOCGRAB` from any session.
+- `udev/70-omamouse-readonly.rules` enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, drops `uaccess` (`TAG-="uaccess"`), and replaces the device ACL with `u::rw,g::rw,g:omamouse:r,o::-` for the dedicated system service user `omamouse` only.
+- `/usr/local/libexec/omamouse-input` is installed root-owned (`0755`) outside the user checkout and runs under `omamouse-input.service` as unprivileged `User=omamouse` with `python3 -I`, `DevicePolicy=closed`, `DeviceAllow=char-input r`, `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, and empty capability sets. It opens pointers `O_RDONLY`, never calls `EVIOCGRAB`, and delivers only abstract click/scroll names over `/run/omamouse/events.sock` to clients whose `SO_PEERCRED` UID matches the active `seat0` session UID.
+- `Service.qml` discovers soundpacks through a bounded `engine.py --list-packs` helper (`max 128 packs / 512 scanned entries`), reads `config.json` asynchronously with `timeout 2 head -c 65537`, and `Model.js` enforces strict output-byte, pack-count, config-size, event-key, and entry limits before passing data to the engine.
+- `engine.py` never opens `/dev/input/*`, runs as a supervised child of `omarchy-shell` (`python3 -I`), confines custom sound files via `realpath` containment, enforces file size, duration, memory, and decode-time limits, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
 - No events, coordinates, or analytics are ever logged to disk or sent over the network.
 - While the Omarchy session is locked (`omarchy-hyprland-session-locked`), `engine.py` pauses playback automatically.
 
@@ -152,13 +172,15 @@ Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatica
 omarchy plugin remove io.github.muadzhdz.omamouse
 ```
 
-Optionally remove the pointer read-only `udev` rule and `omamouse` group as well:
+Optionally remove the pointer relay service, `udev` rule, and `omamouse` system account as well:
 
 ```sh
-sudo rm -f /etc/udev/rules.d/70-omamouse-readonly.rules /etc/udev/rules.d/70-omamouse-uaccess.rules
+sudo systemctl disable --now omamouse-input.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/omamouse-input.service /usr/local/libexec/omamouse-input /etc/udev/rules.d/70-omamouse-readonly.rules /etc/udev/rules.d/70-omamouse-uaccess.rules
+sudo systemctl daemon-reload
 sudo setfacl -x g:omamouse /dev/input/event* 2>/dev/null || true
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
-sudo gpasswd -d "$USER" omamouse 2>/dev/null || true
+sudo userdel omamouse 2>/dev/null || true
 sudo groupdel omamouse 2>/dev/null || true
 ```
 

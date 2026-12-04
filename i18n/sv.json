@@ -7,7 +7,7 @@
   "button.preview": "Förhandslyssna",
   "tooltip.on": "OmaMouse på",
   "tooltip.off": "OmaMouse av",
-  "error.permission": "Kräver läsregel för pekare",
+  "error.permission": "Kräver konfiguration av pekartjänst",
   "error.connecting": "Ansluter…",
   "error.starting": "Startar…",
   "error.nopacks": "Inga ljudpaket",

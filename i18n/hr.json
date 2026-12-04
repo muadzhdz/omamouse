@@ -7,7 +7,7 @@
   "button.preview": "Pregled",
   "tooltip.on": "OmaMouse uključen",
   "tooltip.off": "OmaMouse isključen",
-  "error.permission": "Potrebno pravilo čitanja pokazivača",
+  "error.permission": "Potrebno postavljanje releja pokazivača",
   "error.connecting": "Povezivanje…",
   "error.starting": "Pokretanje…",
   "error.nopacks": "Nema zvučnih paketa",

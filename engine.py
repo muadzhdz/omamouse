@@ -1,14 +1,11 @@
 import array
 import collections
 import ctypes
-import errno
-import fcntl
-import glob
 import json
 import os
 import random
 import select
-import struct
+import socket
 import subprocess
 import sys
 import threading
@@ -24,7 +21,6 @@ RETRY_S = 1.0
 RESCAN_S = 2.0
 DEFAULT_RATE = 48000
 SCROLL_MIN_GAP_S = 0.032
-HI_RES_STEP = 120
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_TAKE_DURATION_S = 2.0
 MAX_BANK_BYTES = 16 * 1024 * 1024
@@ -32,158 +28,28 @@ MAX_BANK_FILES = 128
 DECODE_TIMEOUT_S = 5.0
 BANK_DECODE_TIMEOUT_S = 15.0
 FFMPEG_STDERR_CAP = 4096
+DEFAULT_SOCKET = "/run/omamouse/events.sock"
+MAX_RELAY_LINE = 4096
+MAX_PACKS = 128
+MAX_SCAN_ENTRIES = 512
 
 PA_STREAM_PLAYBACK = 1
 PA_SAMPLE_S16LE = 3
 PA_NEG1 = 0xFFFFFFFF
 
-EV_KEY = 0x01
-EV_REL = 0x02
-EV_ABS = 0x03
-
-BTN_LEFT = 0x110
-BTN_RIGHT = 0x111
-BTN_MIDDLE = 0x112
-BTN_SIDE = 0x113
-BTN_EXTRA = 0x114
-BTN_TOUCH = 0x14A
-BTN_TOOL_DOUBLETAP = 0x14D
-BTN_TOOL_TRIPLETAP = 0x14E
-
-REL_HWHEEL = 0x06
-REL_WHEEL = 0x08
-REL_WHEEL_HI_RES = 0x0B
-REL_HWHEEL_HI_RES = 0x0C
-
-ABS_X = 0x00
-ABS_Y = 0x01
-
-ABSINFO_STRUCT = struct.Struct("iiiiii")
-TAP_MAX_DURATION_S = 0.22
-INPUT_EVENT_STRUCT = struct.Struct("llHHi")
-
 SCROLL_EVENTS = frozenset(("scroll_up", "scroll_down"))
-BUTTON_DOWN_MAP = {
-    BTN_LEFT: "left_down",
-    BTN_RIGHT: "right_down",
-    BTN_MIDDLE: "middle_down",
-    BTN_SIDE: "side_down",
-    BTN_EXTRA: "side_down",
-}
-BUTTON_UP_MAP = {
-    BTN_LEFT: "left_up",
-    BTN_RIGHT: "right_up",
-    BTN_MIDDLE: "middle_up",
-    BTN_SIDE: "side_up",
-    BTN_EXTRA: "side_up",
-}
-
-
-def ioc_read(nr, size):
-    return (2 << 30) | (size << 16) | (0x45 << 8) | nr
-
-
-def test_bit(buf, bit):
-    byte_index = bit // 8
-    if byte_index >= len(buf):
-        return False
-    return bool((buf[byte_index] >> (bit % 8)) & 1)
-
-
-def probe_evdev_device(path):
-    fd = -1
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        ev_bits = bytearray(4)
-        fcntl.ioctl(fd, ioc_read(0x20, len(ev_bits)), ev_bits)
-        has_key = test_bit(ev_bits, EV_KEY)
-        has_rel = test_bit(ev_bits, EV_REL)
-        has_abs = test_bit(ev_bits, EV_ABS)
-
-        is_pointer = False
-        has_rel_wheel = False
-        has_hi_res_wheel = False
-        is_touchpad = False
-
-        if has_key:
-            key_bits = bytearray(96)
-            fcntl.ioctl(fd, ioc_read(0x20 + EV_KEY, len(key_bits)), key_bits)
-            if test_bit(key_bits, BTN_LEFT) or test_bit(key_bits, BTN_RIGHT):
-                is_pointer = True
-            if has_abs and test_bit(key_bits, BTN_TOUCH) and test_bit(key_bits, BTN_TOOL_DOUBLETAP):
-                is_touchpad = True
-                is_pointer = True
-
-        if has_rel:
-            rel_bits = bytearray(4)
-            fcntl.ioctl(fd, ioc_read(0x20 + EV_REL, len(rel_bits)), rel_bits)
-            if test_bit(rel_bits, REL_WHEEL):
-                has_rel_wheel = True
-                is_pointer = True
-            if test_bit(rel_bits, REL_WHEEL_HI_RES):
-                has_hi_res_wheel = True
-                is_pointer = True
-
-        if not is_pointer:
-            os.close(fd)
-            return None, False
-
-        abs_x_span = 1000
-        abs_y_span = 1000
-        if is_touchpad:
-            for axis, attr_name in ((ABS_X, "x"), (ABS_Y, "y")):
-                abs_buf = bytearray(ABSINFO_STRUCT.size)
-                try:
-                    fcntl.ioctl(fd, ioc_read(0x40 + axis, len(abs_buf)), abs_buf)
-                    _, amin, amax, _, _, _ = ABSINFO_STRUCT.unpack(abs_buf)
-                    span = max(100, amax - amin)
-                    if attr_name == "x":
-                        abs_x_span = span
-                    else:
-                        abs_y_span = span
-                except OSError:
-                    pass
-
-        name_buf = bytearray(128)
-        try:
-            fcntl.ioctl(fd, ioc_read(0x06, len(name_buf)), name_buf)
-            name = bytes(name_buf).split(b"\x00", 1)[0].decode("utf-8", "replace").strip()
-        except OSError:
-            name = os.path.basename(path)
-
-        return {
-            "path": path,
-            "fd": fd,
-            "name": name or os.path.basename(path),
-            "has_rel_wheel": has_rel_wheel,
-            "has_hi_res_wheel": has_hi_res_wheel,
-            "hi_res_accum": 0,
-            "hi_res_h_accum": 0,
-            "is_touchpad": is_touchpad,
-            "tp_scroll_step": max(24, abs_y_span // 20),
-            "tp_tap_max_move": max(12, min(abs_x_span, abs_y_span) // 25),
-            "tp_touching": False,
-            "tp_double": False,
-            "tp_triple": False,
-            "tp_had_double": False,
-            "tp_had_triple": False,
-            "tp_had_click": False,
-            "tp_touch_time": 0.0,
-            "tp_start_x": None,
-            "tp_start_y": None,
-            "tp_last_x": None,
-            "tp_last_y": None,
-            "tp_max_dist": 0,
-            "tp_scroll_accum": 0,
-        }, False
-    except OSError as exc:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        denied = exc.errno in (errno.EACCES, errno.EPERM)
-        return None, denied
+VALID_POINTER_EVENTS = frozenset((
+    "left_down",
+    "left_up",
+    "right_down",
+    "right_up",
+    "middle_down",
+    "middle_up",
+    "side_down",
+    "side_up",
+    "scroll_up",
+    "scroll_down",
+))
 
 
 class SampleSpec(ctypes.Structure):
@@ -283,6 +149,48 @@ def resolve_safe_path(directory, filename):
     except ValueError:
         raise DecodeError("path escapes soundpack")
     return real_path
+
+
+def list_soundpacks(bundled_root, user_root, max_packs=MAX_PACKS, max_scan_entries=MAX_SCAN_ENTRIES):
+    results = []
+    seen = set()
+    for root, scan_cap in ((bundled_root, max_packs), (user_root, max_scan_entries)):
+        if len(results) >= max_packs:
+            break
+        if not root or not os.path.isdir(root):
+            continue
+        real_root = os.path.realpath(root)
+        scanned = 0
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    if scanned >= scan_cap or len(results) >= max_packs:
+                        break
+                    scanned += 1
+                    slug = entry.name
+                    if not slug or ".." in slug or "/" in slug:
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    cfg_path = os.path.join(entry.path, "config.json")
+                    try:
+                        if os.path.islink(cfg_path) or not os.path.isfile(cfg_path):
+                            continue
+                        real_cfg = os.path.realpath(cfg_path)
+                        if os.path.commonpath([real_root, real_cfg]) != real_root:
+                            continue
+                    except (OSError, ValueError):
+                        continue
+                    if slug in seen:
+                        results = [p for p in results if os.path.basename(os.path.dirname(p)) != slug]
+                    seen.add(slug)
+                    results.append(cfg_path)
+        except OSError:
+            continue
+    return results[:max_packs]
 
 
 def to_stereo(samples, channels):
@@ -727,214 +635,124 @@ class Mixer:
                 next_tick = now + TICK_S
 
 
-class EvdevWatcher:
-    def __init__(self, mixer, emit):
+class RelayClient:
+    def __init__(self, mixer, emit, socket_path=DEFAULT_SOCKET):
         self.mixer = mixer
         self.emit = emit
-        self.devices = {}
-        self.ignored_paths = set()
+        self.socket_path = socket_path
         self.stopping = False
         self.force_rescan = threading.Event()
         self.last_report = None
-        self.thread = threading.Thread(target=self.run, name="omamouse-evdev", daemon=True)
+        self.sock = None
+        self.thread = threading.Thread(target=self.run, name="omamouse-relay", daemon=True)
 
     def start(self):
         self.thread.start()
 
     def request_rescan(self):
-        self.ignored_paths.clear()
         self.force_rescan.set()
 
     def stop(self):
         self.stopping = True
         self.force_rescan.set()
-
-    def _close_all(self):
-        for dev in list(self.devices.values()):
+        sock = self.sock
+        if sock is not None:
             try:
-                os.close(dev["fd"])
+                sock.close()
             except OSError:
                 pass
-        self.devices.clear()
 
-    def _scan(self):
-        paths = sorted(glob.glob("/dev/input/event*"))
-        existing = set(self.devices.keys())
-        current_paths = set(paths)
+    def _emit_devices(self, count, names, permission_denied):
+        report = (count, tuple(names), permission_denied)
+        if report == self.last_report:
+            return
+        self.last_report = report
+        self.emit({
+            "evt": "devices",
+            "count": count,
+            "names": list(names),
+            "permissionDenied": permission_denied,
+        })
 
-        for removed in existing - current_paths:
-            dev = self.devices.pop(removed)
+    def _handle_line(self, line):
+        try:
+            msg = json.loads(line)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(msg, dict):
+            return
+        evt = msg.get("evt")
+        if evt == "pointer":
+            name = msg.get("name")
+            if isinstance(name, str) and name in VALID_POINTER_EVENTS:
+                self.mixer.trigger(name, preview=False)
+        elif evt == "devices":
+            raw_names = msg.get("names")
+            names = [str(n)[:128] for n in raw_names[:32]] if isinstance(raw_names, list) else []
+            count = int(msg.get("count", len(names))) if isinstance(msg.get("count", 0), int) else len(names)
+            self._emit_devices(max(0, count), names, msg.get("permissionDenied") is True)
+
+    def _connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(1.0)
+        try:
+            sock.connect(self.socket_path)
+            sock.setblocking(False)
+            return sock
+        except OSError:
             try:
-                os.close(dev["fd"])
+                sock.close()
             except OSError:
                 pass
-        self.ignored_paths.intersection_update(current_paths)
-
-        any_denied = False
-        for path in paths:
-            if path in self.devices or path in self.ignored_paths:
-                continue
-            dev, denied = probe_evdev_device(path)
-            if denied:
-                any_denied = True
-            elif dev is not None:
-                self.devices[path] = dev
-            else:
-                self.ignored_paths.add(path)
-
-        names = sorted(d["name"] for d in self.devices.values())
-        permission_denied = any_denied and len(self.devices) == 0
-        report = (len(names), tuple(names), permission_denied)
-        if report != self.last_report:
-            self.last_report = report
-            self.emit({
-                "evt": "devices",
-                "count": len(names),
-                "names": names,
-                "permissionDenied": permission_denied,
-            })
-
-    def _handle_event(self, dev, ev_type, code, value, now=None):
-        if ev_type == EV_KEY:
-            if dev.get("is_touchpad"):
-                if code == BTN_TOUCH:
-                    ts = time.monotonic() if now is None else now
-                    if value == 1:
-                        dev["tp_touching"] = True
-                        dev["tp_touch_time"] = ts
-                        dev["tp_had_double"] = dev["tp_double"]
-                        dev["tp_had_triple"] = dev["tp_triple"]
-                        dev["tp_had_click"] = False
-                        dev["tp_start_x"] = None
-                        dev["tp_start_y"] = None
-                        dev["tp_last_x"] = None
-                        dev["tp_last_y"] = None
-                        dev["tp_max_dist"] = 0
-                        dev["tp_scroll_accum"] = 0
-                    elif value == 0:
-                        if (
-                            dev["tp_touching"]
-                            and not dev["tp_had_click"]
-                            and not dev["tp_had_triple"]
-                            and (ts - dev["tp_touch_time"]) <= TAP_MAX_DURATION_S
-                            and dev["tp_max_dist"] <= dev["tp_tap_max_move"]
-                        ):
-                            self.mixer.trigger("right_down" if dev["tp_had_double"] else "left_down", preview=False)
-                        dev["tp_touching"] = False
-                        dev["tp_scroll_accum"] = 0
-                    return
-                if code == BTN_TOOL_DOUBLETAP:
-                    dev["tp_double"] = value == 1
-                    if value == 1:
-                        dev["tp_had_double"] = True
-                        dev["tp_last_y"] = None
-                        dev["tp_scroll_accum"] = 0
-                    return
-                if code == BTN_TOOL_TRIPLETAP:
-                    dev["tp_triple"] = value == 1
-                    if value == 1:
-                        dev["tp_had_triple"] = True
-                    return
-                if code in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE) and value == 1:
-                    dev["tp_had_click"] = True
-            if value == 1 and code in BUTTON_DOWN_MAP:
-                self.mixer.trigger(BUTTON_DOWN_MAP[code], preview=False)
-            elif value == 0 and code in BUTTON_UP_MAP:
-                self.mixer.trigger(BUTTON_UP_MAP[code], preview=False)
-        elif ev_type == EV_REL:
-            if code == REL_WHEEL and value != 0:
-                self.mixer.trigger("scroll_up" if value > 0 else "scroll_down", preview=False)
-            elif code == REL_HWHEEL and value != 0:
-                self.mixer.trigger("scroll_up" if value > 0 else "scroll_down", preview=False)
-            elif code == REL_WHEEL_HI_RES and not dev["has_rel_wheel"] and value != 0:
-                dev["hi_res_accum"] += value
-                if abs(dev["hi_res_accum"]) >= HI_RES_STEP:
-                    direction = "scroll_up" if dev["hi_res_accum"] > 0 else "scroll_down"
-                    dev["hi_res_accum"] = 0
-                    self.mixer.trigger(direction, preview=False)
-            elif code == REL_HWHEEL_HI_RES and not dev["has_rel_wheel"] and value != 0:
-                dev["hi_res_h_accum"] += value
-                if abs(dev["hi_res_h_accum"]) >= HI_RES_STEP:
-                    direction = "scroll_up" if dev["hi_res_h_accum"] > 0 else "scroll_down"
-                    dev["hi_res_h_accum"] = 0
-                    self.mixer.trigger(direction, preview=False)
-        elif ev_type == EV_ABS and dev.get("is_touchpad"):
-            if code == ABS_X:
-                if dev["tp_start_x"] is None:
-                    dev["tp_start_x"] = value
-                dev["tp_last_x"] = value
-                if dev["tp_start_x"] is not None:
-                    dev["tp_max_dist"] = max(dev["tp_max_dist"], abs(value - dev["tp_start_x"]))
-            elif code == ABS_Y:
-                if dev["tp_start_y"] is None:
-                    dev["tp_start_y"] = value
-                prev_y = dev["tp_last_y"]
-                dev["tp_last_y"] = value
-                if dev["tp_start_y"] is not None:
-                    dev["tp_max_dist"] = max(dev["tp_max_dist"], abs(value - dev["tp_start_y"]))
-                if dev["tp_double"] and not dev["tp_triple"] and prev_y is not None:
-                    dev["tp_scroll_accum"] += value - prev_y
-                    step = dev["tp_scroll_step"]
-                    if abs(dev["tp_scroll_accum"]) >= step:
-                        direction = "scroll_up" if dev["tp_scroll_accum"] < 0 else "scroll_down"
-                        dev["tp_scroll_accum"] = 0
-                        self.mixer.trigger(direction, preview=False)
+            return None
 
     def run(self):
-        self._scan()
-        next_scan = time.monotonic() + RESCAN_S
-        event_size = INPUT_EVENT_STRUCT.size
         while not self.stopping:
-            now = time.monotonic()
-            if self.force_rescan.is_set() or now >= next_scan:
-                self.force_rescan.clear()
-                self._scan()
-                next_scan = time.monotonic() + RESCAN_S
-
-            if not self.devices:
-                self.force_rescan.wait(0.5)
+            self.force_rescan.clear()
+            sock = self._connect()
+            if sock is None:
+                self._emit_devices(0, [], True)
+                self.force_rescan.wait(RESCAN_S)
                 continue
-
-            fd_map = {dev["fd"]: dev for dev in self.devices.values()}
+            self.sock = sock
+            buf = bytearray()
             try:
-                readable, _, _ = select.select(list(fd_map.keys()), [], [], 0.25)
-            except (OSError, ValueError):
-                self.force_rescan.set()
-                continue
-
-            for fd in readable:
-                dev = fd_map.get(fd)
-                if dev is None:
-                    continue
-                try:
-                    raw = os.read(fd, event_size * 256)
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    path = dev["path"]
-                    self.devices.pop(path, None)
+                while not self.stopping:
+                    if self.force_rescan.is_set():
+                        self.force_rescan.clear()
+                        break
                     try:
-                        os.close(fd)
+                        readable, _, _ = select.select([sock], [], [], 0.25)
+                    except (OSError, ValueError):
+                        break
+                    if not readable:
+                        continue
+                    try:
+                        chunk = sock.recv(4096)
+                    except BlockingIOError:
+                        continue
                     except OSError:
-                        pass
-                    self.force_rescan.set()
-                    continue
-                if not raw:
-                    continue
-                offset = 0
-                limit = len(raw) - (len(raw) % event_size)
-                is_tp = dev.get("is_touchpad")
-                while offset < limit:
-                    _, _, ev_type, code, value = INPUT_EVENT_STRUCT.unpack_from(raw, offset)
-                    offset += event_size
-                    if ev_type == 0:
-                        continue
-                    if ev_type == EV_REL and code < REL_HWHEEL:
-                        continue
-                    if ev_type == EV_ABS and (not is_tp or code > ABS_Y):
-                        continue
-                    self._handle_event(dev, ev_type, code, value)
-        self._close_all()
+                        break
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    while b"\n" in buf:
+                        idx = buf.index(b"\n")
+                        raw_line = bytes(buf[:idx])
+                        del buf[: idx + 1]
+                        if len(raw_line) <= MAX_RELAY_LINE:
+                            self._handle_line(raw_line.decode("utf-8", "replace"))
+                    if len(buf) > MAX_RELAY_LINE:
+                        buf.clear()
+            finally:
+                self.sock = None
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                if not self.stopping:
+                    self._emit_devices(0, [], True)
+                    self.force_rescan.wait(0.5)
 
 
 class SoundLoader:
@@ -1048,7 +866,14 @@ def serve(lines, mixer, watcher, emit, loader=None):
             loader.stop()
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) >= 3 and args[0] == "--list-packs":
+        for cfg_path in list_soundpacks(args[1], args[2]):
+            sys.stdout.write(cfg_path + "\n")
+        sys.stdout.flush()
+        return 0
+
     try:
         lib = load_pulse()
     except OSError as exc:
@@ -1064,20 +889,20 @@ def main():
             sys.stdout.flush()
 
     mixer = Mixer(lib, emit)
-    watcher = EvdevWatcher(mixer, emit)
+    relay = RelayClient(mixer, emit)
     loader = SoundLoader(mixer, emit)
     mixer.start()
-    watcher.start()
+    relay.start()
     loader.start()
     emit({"evt": "ready"})
     try:
-        serve(iter(sys.stdin.readline, ""), mixer, watcher, emit, loader=loader)
+        serve(iter(sys.stdin.readline, ""), mixer, relay, emit, loader=loader)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
     loader.stop()
-    watcher.stop()
+    relay.stop()
     mixer.stop()
-    watcher.thread.join(1.0)
+    relay.thread.join(1.0)
     mixer.thread.join(1.0)
     return 0
 
