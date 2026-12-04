@@ -136,6 +136,7 @@ var MAX_CONFIG_KEYS = 64
 var MAX_TAKES_PER_EVENT = 32
 var MAX_TOTAL_TAKES = 128
 var MAX_FILENAME_LENGTH = 255
+var ALLOWED_AUDIO_EXT_RE = /\.(wav|ogg|opus|flac|mp3)$/i
 var ALLOWED_SOUND_EVENTS = {
   left_down: true,
   left_up: true,
@@ -155,7 +156,10 @@ function isSafeFilename(name) {
     && name.length <= MAX_FILENAME_LENGTH
     && name[0] !== "/"
     && name.indexOf("..") < 0
+    && name.indexOf("\\") < 0
+    && name.indexOf(":") < 0
     && name.indexOf("\0") < 0
+    && ALLOWED_AUDIO_EXT_RE.test(name)
 }
 
 function normalizePackConfig(jsonText) {

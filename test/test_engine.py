@@ -134,26 +134,75 @@ class EngineTests(unittest.TestCase):
 
     def test_decode_ffmpeg_times_out_and_cancels_cleanly(self):
         real_popen = subprocess.Popen
+        captured_cmds = []
 
         def spawn_sleeper(cmd, **kwargs):
-            return real_popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+            captured_cmds.append(list(cmd))
+            return real_popen([sys.executable, "-c", "import time; time.sleep(10)"], stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
 
-        with mock.patch.object(engine.subprocess, "Popen", side_effect=spawn_sleeper):
-            t0 = time.monotonic()
-            with self.assertRaisesRegex(engine.DecodeError, "decode timed out"):
-                engine.decode_ffmpeg("fake.ogg", engine.DEFAULT_RATE, timeout_s=0.15)
-            self.assertLess(time.monotonic() - t0, 1.5)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ogg = os.path.join(tmp, "fake.ogg")
+            with open(fake_ogg, "wb") as fp:
+                fp.write(b"OggS" + b"\x00" * 32)
 
-            cancel = threading.Event()
-            timer = threading.Timer(0.1, cancel.set)
-            timer.start()
-            try:
-                t1 = time.monotonic()
-                with self.assertRaisesRegex(engine.DecodeError, "cancelled"):
-                    engine.decode_ffmpeg("fake.ogg", engine.DEFAULT_RATE, timeout_s=5.0, cancel_event=cancel)
-                self.assertLess(time.monotonic() - t1, 1.5)
-            finally:
-                timer.cancel()
+            with mock.patch.object(engine.subprocess, "Popen", side_effect=spawn_sleeper):
+                t0 = time.monotonic()
+                with self.assertRaisesRegex(engine.DecodeError, "decode timed out"):
+                    engine.decode_ffmpeg(fake_ogg, engine.DEFAULT_RATE, timeout_s=0.15)
+                self.assertLess(time.monotonic() - t0, 1.5)
+
+                cancel = threading.Event()
+                timer = threading.Timer(0.1, cancel.set)
+                timer.start()
+                try:
+                    t1 = time.monotonic()
+                    with self.assertRaisesRegex(engine.DecodeError, "cancelled"):
+                        engine.decode_ffmpeg(fake_ogg, engine.DEFAULT_RATE, timeout_s=5.0, cancel_event=cancel)
+                    self.assertLess(time.monotonic() - t1, 1.5)
+                finally:
+                    timer.cancel()
+
+            self.assertGreaterEqual(len(captured_cmds), 2)
+            cmd = captured_cmds[0]
+            self.assertIn("-protocol_whitelist", cmd)
+            self.assertEqual(cmd[cmd.index("-protocol_whitelist") + 1], "pipe")
+            self.assertIn("-f", cmd)
+            self.assertEqual(cmd[cmd.index("-f") + 1], "ogg")
+            self.assertEqual(cmd[cmd.index("-i") + 1], "pipe:0")
+
+    def test_decode_rejects_playlists_ffconcat_and_unsupported_extensions(self):
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as pack_dir:
+            secret = os.path.join(outer, "secret.wav")
+            self._write_wav(secret, engine.DEFAULT_RATE, 480)
+
+            disguised_concat = os.path.join(pack_dir, "evil.wav")
+            with open(disguised_concat, "w", encoding="utf-8") as fp:
+                fp.write(f"ffconcat version 1.0\nfile '{secret}'\n")
+
+            disguised_hls = os.path.join(pack_dir, "evil.ogg")
+            with open(disguised_hls, "w", encoding="utf-8") as fp:
+                fp.write(f"#EXTM3U\n#EXTINF:1.0,\n{secret}\n")
+
+            playlist = os.path.join(pack_dir, "list.m3u8")
+            with open(playlist, "w", encoding="utf-8") as fp:
+                fp.write(f"#EXTM3U\n{secret}\n")
+
+            good = os.path.join(pack_dir, "good.wav")
+            self._write_wav(good, engine.DEFAULT_RATE, 480)
+
+            bank, failed = engine.decode_sound_bank(
+                pack_dir,
+                {"left_down": ["evil.wav", "evil.ogg", "list.m3u8", "concat:good.wav", "good.wav"]},
+                engine.DEFAULT_RATE,
+            )
+            self.assertEqual(len(bank.get("left_down", [])), 1)
+            self.assertTrue(any("evil.wav: unsupported audio format" in item for item in failed))
+            self.assertTrue(any("evil.ogg: unsupported audio format" in item for item in failed))
+            self.assertTrue(any("list.m3u8: invalid path" in item for item in failed))
+            self.assertTrue(any("concat:good.wav: invalid path" in item for item in failed))
+
+            with self.assertRaisesRegex(engine.DecodeError, "unsupported audio format"):
+                engine.decode_ffmpeg(disguised_concat, engine.DEFAULT_RATE)
 
     def test_list_soundpacks_bounds_scan_and_rejects_symlinks(self):
         with tempfile.TemporaryDirectory() as bundled, tempfile.TemporaryDirectory() as user_root, tempfile.TemporaryDirectory() as outer:
