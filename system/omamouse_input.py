@@ -11,6 +11,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 DEFAULT_SOCKET = "/run/omamouse/events.sock"
@@ -445,6 +446,60 @@ def handle_pointer_event(dev, ev_type, code, value, emit_name, now=None):
                     emit_name(direction)
 
 
+class SeatMonitor:
+    def __init__(self, seat_state_fn, poll_s=0.25, lock_poll_s=LOCK_POLL_S):
+        self.seat_state_fn = seat_state_fn
+        self.poll_s = poll_s
+        self.lock_poll_s = lock_poll_s
+        self.lock = threading.Lock()
+        self.state = None
+        self.last_lock_check = 0.0
+        self.cached_locked = False
+        self.cached_lock_session = ""
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="omamouse-seat", daemon=True)
+
+    def refresh_once(self, force_lock=False):
+        now = time.monotonic()
+        need_lock = force_lock or (now - self.last_lock_check >= self.lock_poll_s)
+        state = self.seat_state_fn(need_lock)
+        if state is not None:
+            if need_lock:
+                self.last_lock_check = now
+                self.cached_locked = bool(state.get("locked"))
+                self.cached_lock_session = state.get("session", "")
+            elif state.get("session", "") == self.cached_lock_session and self.cached_locked:
+                state = dict(state)
+                state["locked"] = True
+        else:
+            self.cached_locked = False
+            self.cached_lock_session = ""
+        with self.lock:
+            self.state = state
+        return state
+
+    def get_state(self):
+        with self.lock:
+            return self.state
+
+    def set_state(self, state):
+        with self.lock:
+            self.state = state
+
+    def start(self):
+        self.refresh_once(force_lock=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(1.0)
+
+    def _run(self):
+        while not self.stop_event.wait(self.poll_s):
+            self.refresh_once(force_lock=False)
+
+
 class RelayServer:
     def __init__(
         self,
@@ -465,6 +520,7 @@ class RelayServer:
                 lock_check_fn=self.lock_check_fn if check_lock else None,
             )
         )
+        self.seat_monitor = SeatMonitor(self.seat_state_fn, poll_s=SEAT_POLL_S, lock_poll_s=LOCK_POLL_S)
         self.peer_auth_fn = peer_auth_fn
         self.probe_fn = probe_fn or (lambda p: probe_evdev_device(p, seat=self.seat))
         self.glob_fn = glob_fn or (lambda: sorted(glob.glob("/dev/input/event*")))
@@ -474,10 +530,6 @@ class RelayServer:
         self.ignored_paths = set()
         self.permission_denied = False
         self.seat_state = None
-        self.last_seat_check = 0.0
-        self.last_lock_check = 0.0
-        self.cached_locked = False
-        self.cached_lock_session = ""
         self.stopping = False
 
     def open_socket(self):
@@ -550,29 +602,11 @@ class RelayServer:
             if not self.peer_auth_fn(client["pid"], client["uid"], self.seat_state):
                 self._drop_client(fd)
 
-    def _refresh_seat_state(self, force=False):
-        now = time.monotonic()
-        if not force and now - self.last_seat_check < SEAT_POLL_S:
-            return self.seat_state
-        self.last_seat_check = now
-        need_lock_check = force or (bool(self.clients) and now - self.last_lock_check >= LOCK_POLL_S)
-        state = self.seat_state_fn(need_lock_check)
-        if state is not None:
-            if need_lock_check:
-                self.last_lock_check = now
-                self.cached_locked = bool(state.get("locked"))
-                self.cached_lock_session = state.get("session", "")
-            elif state.get("session", "") == self.cached_lock_session and self.cached_locked:
-                state = dict(state)
-                state["locked"] = True
-        else:
-            self.cached_locked = False
-            self.cached_lock_session = ""
-
-        changed = state != self.seat_state
-        self.seat_state = state
-        self._evict_ineligible()
-        if changed:
+    def _sync_seat_state(self):
+        state = self.seat_monitor.get_state()
+        if state != self.seat_state:
+            self.seat_state = state
+            self._evict_ineligible()
             self._broadcast_devices()
         return self.seat_state
 
@@ -611,7 +645,7 @@ class RelayServer:
                 client["last_report"] = report
 
     def broadcast_pointer(self, name, dev_id=None):
-        state = self._refresh_seat_state()
+        state = self._sync_seat_state()
         if state is None or state.get("locked") or not self.clients:
             return
         allowed = state.get("devices")
@@ -623,6 +657,7 @@ class RelayServer:
                 self._send_to(fd, payload)
 
     def accept_clients(self):
+        state = self._sync_seat_state()
         for _ in range(MAX_ACCEPTS_PER_STEP):
             try:
                 conn, _ = self.server_sock.accept()
@@ -639,8 +674,13 @@ class RelayServer:
                 except OSError:
                     pass
                 continue
-            self._refresh_seat_state(force=True)
-            if not self.peer_auth_fn(pid, uid, self.seat_state):
+            if state is None or state.get("locked") or uid != state.get("uid"):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            if not self.peer_auth_fn(pid, uid, state):
                 try:
                     conn.close()
                 except OSError:
@@ -754,6 +794,8 @@ class RelayServer:
             self.scan_devices()
 
     def run(self):
+        self.seat_monitor.start()
+        self._sync_seat_state()
         self.open_socket()
         next_scan = 0.0
         try:
@@ -762,9 +804,10 @@ class RelayServer:
                 if now >= next_scan:
                     self.scan_devices()
                     next_scan = now + RESCAN_S
-                self._refresh_seat_state()
+                self._sync_seat_state()
                 self.step(0.25)
         finally:
+            self.seat_monitor.stop()
             self.close()
 
 
