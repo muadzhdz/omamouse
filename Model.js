@@ -124,41 +124,78 @@ function parsePacks(findOutput) {
   return list
 }
 
+var MAX_CONFIG_BYTES = 65536
+var MAX_CONFIG_KEYS = 64
+var MAX_TAKES_PER_EVENT = 32
+var MAX_TOTAL_TAKES = 128
+var MAX_FILENAME_LENGTH = 255
+var ALLOWED_SOUND_EVENTS = {
+  left_down: true,
+  left_up: true,
+  right_down: true,
+  right_up: true,
+  middle_down: true,
+  middle_up: true,
+  side_down: true,
+  side_up: true,
+  scroll_up: true,
+  scroll_down: true
+}
+
 function isSafeFilename(name) {
-  return typeof name === "string" && name.length > 0 && name[0] !== "/" && name.indexOf("..") < 0
+  return typeof name === "string"
+    && name.length > 0
+    && name.length <= MAX_FILENAME_LENGTH
+    && name[0] !== "/"
+    && name.indexOf("..") < 0
+    && name.indexOf("\0") < 0
 }
 
 function normalizePackConfig(jsonText) {
+  var raw = String(jsonText || "")
+  if (raw.length === 0 || raw.length > MAX_CONFIG_BYTES) {
+    return { ok: false, sounds: {}, name: "" }
+  }
   var data
   try {
-    data = JSON.parse(String(jsonText || ""))
+    data = JSON.parse(raw)
   } catch (e) {
     return { ok: false, sounds: {}, name: "" }
   }
-  if (!data || typeof data !== "object") {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
     return { ok: false, sounds: {}, name: "" }
   }
-  var rawSounds = data.sounds && typeof data.sounds === "object" ? data.sounds : {}
-  var sounds = {}
+  var rawSounds = data.sounds && typeof data.sounds === "object" && !Array.isArray(data.sounds) ? data.sounds : null
+  if (!rawSounds) {
+    return { ok: false, sounds: {}, name: "" }
+  }
   var keys = Object.keys(rawSounds)
+  if (keys.length > MAX_CONFIG_KEYS) {
+    return { ok: false, sounds: {}, name: "" }
+  }
+  var sounds = {}
   var total = 0
   for (var i = 0; i < keys.length; i++) {
     var key = keys[i]
+    if (!Object.prototype.hasOwnProperty.call(ALLOWED_SOUND_EVENTS, key)) continue
     var val = rawSounds[key]
     var arr = Array.isArray(val) ? val : (typeof val === "string" ? [val] : [])
     var valid = []
-    for (var j = 0; j < arr.length; j++) {
-      if (isSafeFilename(arr[j])) valid.push(arr[j])
+    for (var j = 0; j < arr.length && valid.length < MAX_TAKES_PER_EVENT && total < MAX_TOTAL_TAKES; j++) {
+      if (isSafeFilename(arr[j])) {
+        valid.push(arr[j])
+        total += 1
+      }
     }
     if (valid.length > 0) {
       sounds[key] = valid
-      total += valid.length
     }
+    if (total >= MAX_TOTAL_TAKES) break
   }
   return {
     ok: total > 0,
     sounds: sounds,
-    name: sanitizeText(data.name || "")
+    name: sanitizeText(data.name || "").slice(0, 128)
   }
 }
 
@@ -166,6 +203,11 @@ if (typeof module !== "undefined") {
   module.exports = {
     DEFAULTS: DEFAULTS,
     PACK_LABELS: PACK_LABELS,
+    MAX_CONFIG_BYTES: MAX_CONFIG_BYTES,
+    MAX_CONFIG_KEYS: MAX_CONFIG_KEYS,
+    MAX_TAKES_PER_EVENT: MAX_TAKES_PER_EVENT,
+    MAX_TOTAL_TAKES: MAX_TOTAL_TAKES,
+    ALLOWED_SOUND_EVENTS: ALLOWED_SOUND_EVENTS,
     dirFromUrl: dirFromUrl,
     normalizeVolume: normalizeVolume,
     setting: setting,
