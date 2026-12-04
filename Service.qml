@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import "Model.js" as Model
 import "Audition.js" as Audition
@@ -32,6 +33,9 @@ Item {
   property var settings: ({})
   property bool locked: false
   property bool lockKnown: false
+  property int lockEpoch: 0
+  property int lockProbeEpoch: 0
+  property bool lockProbeQueued: false
 
   property var auditionCallback: null
   property var audition: Audition.create({
@@ -77,6 +81,44 @@ Item {
     send({ cmd: "pause", value: shouldPause })
   }
 
+  function revokeLeaseOnly() {
+    lockEpoch += 1
+    send({ cmd: "lease", unlocked: false })
+  }
+
+  function revokeLease(markLocked) {
+    lockEpoch += 1
+    if (markLocked === true) {
+      locked = true
+      lockKnown = true
+    } else {
+      lockKnown = false
+    }
+    send({ cmd: "lease", unlocked: false })
+  }
+
+  function startLockProbe() {
+    if (!soundEnabled || lockProc.running) return
+    lockProbeQueued = false
+    lockProbeEpoch = lockEpoch
+    lockProc.running = true
+  }
+
+  function requestFreshLockCheck(revokeMode) {
+    if (revokeMode === "locked") revokeLease(true)
+    else if (revokeMode === "unknown") revokeLease(false)
+    else if (revokeMode === "lease") revokeLeaseOnly()
+    else lockEpoch += 1
+    if (!soundEnabled) return
+    if (lockProc.running) {
+      lockProbeQueued = true
+      return
+    }
+    lockProbeQueued = false
+    lockProbeEpoch = lockEpoch
+    lockProc.running = true
+  }
+
   function sendLoad() {
     if (!pack || soundsDir !== pack.dir || !engineReady) return
     var request = audition.beginLoad(pack.dir)
@@ -103,7 +145,9 @@ Item {
       sendPause()
       sendLoad()
       send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
-      if (soundEnabled && !lockProc.running) lockProc.running = true
+      requestFreshLockCheck("unknown")
+    } else if (msg.evt === "relayConnected") {
+      requestFreshLockCheck("fresh")
     } else if (msg.evt === "loaded") {
       audition.loaded(msg)
       if (msg.failed && msg.failed.length > 0)
@@ -220,7 +264,7 @@ Item {
   }
 
   onSoundEnabledChanged: {
-    lockKnown = false
+    revokeLease(false)
     restartEngine()
   }
 
@@ -252,6 +296,9 @@ Item {
     cancelPreview()
     packConfigPending = false
     packConfigProc.running = false
+    lockProc.running = false
+    logindMonitorRestart.stop()
+    logindMonitorProc.running = false
     engineProc.running = false
   }
 
@@ -378,29 +425,78 @@ Item {
     command: ["timeout", "1", "omarchy-hyprland-session-locked"]
 
     onExited: function(exitCode) {
-      if (exitCode !== 0 && exitCode !== 1) {
-        root.lockKnown = false
+      var stale = root.lockProbeEpoch !== root.lockEpoch
+      var queued = root.lockProbeQueued
+      root.lockProbeQueued = false
+      if (exitCode === 0) {
+        root.locked = true
+        root.lockKnown = true
         root.send({ cmd: "lease", unlocked: false })
-        return
-      }
-      root.locked = exitCode === 0
-      root.lockKnown = true
-      if (exitCode === 1 && root.soundEnabled) {
+      } else if (exitCode === 1 && !stale && root.soundEnabled) {
+        root.locked = false
+        root.lockKnown = true
         root.send({ cmd: "lease", unlocked: true })
       } else {
+        root.lockKnown = false
         root.send({ cmd: "lease", unlocked: false })
+        if (stale && root.soundEnabled) queued = true
       }
+      if (queued && root.soundEnabled) Qt.callLater(function() { root.startLockProbe() })
     }
   }
 
   Timer {
     id: lockPoll
-    interval: 500
+    interval: 400
     repeat: true
     running: root.soundEnabled
     triggeredOnStart: true
 
-    onTriggered: if (!lockProc.running) lockProc.running = true
+    onTriggered: root.startLockProbe()
+  }
+
+  Connections {
+    target: Hyprland
+
+    function onRawEvent(event) {
+      if (!root.soundEnabled || !event || !event.name) return
+      var name = String(event.name)
+      var data = String(event.data || "").trim()
+      if ((name === "activewindowv2" && data === "") || (name === "activewindow" && data === ",") || name === "activelayout") {
+        root.requestFreshLockCheck("lease")
+      } else if (name === "openlayer" || name === "closelayer" || name === "focusedmon" || name === "focusedmonv2" || name === "monitorremoved" || name === "configreloaded") {
+        root.requestFreshLockCheck("fresh")
+      }
+    }
+  }
+
+  Process {
+    id: logindMonitorProc
+    command: ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1"]
+    running: root.soundEnabled
+
+    stdout: SplitParser {
+      onRead: function(line) {
+        var text = String(line || "")
+        if (text.indexOf("PrepareForSleep (true") !== -1 || text.indexOf(".Session.Lock (") !== -1 || text.indexOf("'LockedHint': <true>") !== -1) {
+          root.revokeLease(true)
+        } else if (text.indexOf("PrepareForSleep (false") !== -1 || text.indexOf(".Session.Unlock (") !== -1 || text.indexOf("'LockedHint': <false>") !== -1) {
+          root.requestFreshLockCheck("unknown")
+        }
+      }
+    }
+
+    onExited: {
+      if (root.soundEnabled) logindMonitorRestart.restart()
+    }
+  }
+
+  Timer {
+    id: logindMonitorRestart
+    interval: 5000
+    repeat: false
+
+    onTriggered: if (root.soundEnabled && !logindMonitorProc.running) logindMonitorProc.running = true
   }
 
   IpcHandler {
