@@ -43,13 +43,13 @@ test("normalizePackConfig rejects traversal paths and keeps valid entries", () =
   const parsed = Model.normalizePackConfig(JSON.stringify({
     name: "Test Pack",
     sounds: {
-      left_down: ["ok.wav", "../escape.wav", "/abs.wav"],
+      left_down: ["ok.wav", "clip.ogg", "clip.opus", "clip.flac", "clip.mp3", "../escape.wav", "/abs.wav", "list.m3u8", "list.pls", "evil.ffconcat", "concat:ok.wav", "sub\\ok.wav"],
       scroll_up: "tick.wav",
       unknown_event: ["ignored.wav"]
     }
   }))
   assert.equal(parsed.ok, true)
-  assert.deepEqual(parsed.sounds.left_down, ["ok.wav"])
+  assert.deepEqual(parsed.sounds.left_down, ["ok.wav", "clip.ogg", "clip.opus", "clip.flac", "clip.mp3"])
   assert.deepEqual(parsed.sounds.scroll_up, ["tick.wav"])
   assert.equal(parsed.sounds.unknown_event, undefined)
 })

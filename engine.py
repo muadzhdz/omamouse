@@ -7,6 +7,7 @@ import random
 import re
 import select
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -48,6 +49,14 @@ PA_SAMPLE_S16LE = 3
 PA_NEG1 = 0xFFFFFFFF
 
 SCROLL_EVENTS = frozenset(("scroll_up", "scroll_down"))
+AUDIO_FORMAT_MAP = {
+    ".wav": "wav",
+    ".ogg": "ogg",
+    ".opus": "ogg",
+    ".flac": "flac",
+    ".mp3": "mp3",
+}
+ALLOWED_FFMPEG_FORMATS = frozenset(("wav", "ogg", "flac", "mp3"))
 VALID_POINTER_EVENTS = frozenset((
     "left_down",
     "left_up",
@@ -145,7 +154,40 @@ class DecodeError(Exception):
 
 
 def safe_file(name):
-    return isinstance(name, str) and name != "" and not name.startswith("/") and ".." not in name and "\x00" not in name
+    if (
+        not isinstance(name, str)
+        or name == ""
+        or len(name) > 255
+        or name.startswith("/")
+        or ".." in name
+        or "\\" in name
+        or ":" in name
+        or "\x00" in name
+    ):
+        return False
+    return os.path.splitext(name)[1].lower() in AUDIO_FORMAT_MAP
+
+
+def detect_standalone_format(path, header):
+    ext = os.path.splitext(path)[1].lower()
+    fmt = AUDIO_FORMAT_MAP.get(ext)
+    if fmt is None:
+        raise DecodeError("unsupported audio format")
+    if fmt == "wav":
+        if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+            return "wav"
+    elif fmt == "ogg":
+        if len(header) >= 4 and header[:4] == b"OggS":
+            return "ogg"
+    elif fmt == "flac":
+        if len(header) >= 4 and header[:4] == b"fLaC":
+            return "flac"
+    elif fmt == "mp3":
+        if (len(header) >= 3 and header[:3] == b"ID3") or (
+            len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0
+        ):
+            return "mp3"
+    raise DecodeError("unsupported audio format")
 
 
 def resolve_safe_path(directory, filename):
@@ -212,10 +254,10 @@ def to_stereo(samples, channels):
     return out
 
 
-def decode_wav(path, rate, max_duration_s=MAX_TAKE_DURATION_S):
+def decode_wav(source, rate, max_duration_s=MAX_TAKE_DURATION_S):
     max_frames = max(1, int(rate * max_duration_s))
     try:
-        with wave.open(path, "rb") as w:
+        with wave.open(source, "rb") as w:
             if w.getsampwidth() != 2 or w.getframerate() != rate or w.getnchannels() not in (1, 2):
                 return None
             channels = w.getnchannels()
@@ -232,6 +274,30 @@ def decode_wav(path, rate, max_duration_s=MAX_TAKE_DURATION_S):
         return None
 
 
+def _open_regular_audio_fd(path, max_file_bytes=MAX_FILE_BYTES):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise DecodeError("no such file")
+    except OSError:
+        raise DecodeError("unreadable")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise DecodeError("unreadable")
+        if st.st_size > max_file_bytes:
+            raise DecodeError("file too large")
+        header = os.pread(fd, 12, 0)
+        fmt = detect_standalone_format(path, header)
+        return fd, fmt
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def decode_ffmpeg(
     path,
     rate,
@@ -239,6 +305,8 @@ def decode_ffmpeg(
     timeout_s=DECODE_TIMEOUT_S,
     cancel_event=None,
     deadline=None,
+    input_format=None,
+    input_fd=None,
 ):
     now = time.monotonic()
     file_deadline = now + timeout_s
@@ -248,14 +316,36 @@ def decode_ffmpeg(
     if end_time <= now:
         raise DecodeError("decode timed out")
 
+    owned_fd = input_fd is None
+    if owned_fd:
+        in_fd, detected = _open_regular_audio_fd(path)
+        fmt = input_format or detected
+    else:
+        in_fd = input_fd
+        fmt = input_format
+    if fmt not in ALLOWED_FFMPEG_FORMATS:
+        if owned_fd:
+            try:
+                os.close(in_fd)
+            except OSError:
+                pass
+        raise DecodeError("unsupported audio format")
+
     max_pcm_bytes = max(4, int(rate * max_duration_s) * 4)
     cmd = [
         "ffmpeg",
         "-v",
         "error",
         "-nostdin",
+        "-protocol_whitelist",
+        "pipe",
+        "-f",
+        fmt,
         "-i",
-        path,
+        "pipe:0",
+        "-vn",
+        "-sn",
+        "-dn",
         "-t",
         "%.3f" % (max_duration_s + 0.1),
         "-f",
@@ -264,12 +354,25 @@ def decode_ffmpeg(
         "2",
         "-ar",
         str(rate),
-        "-",
+        "pipe:1",
     ]
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        os.lseek(in_fd, 0, os.SEEK_SET)
+        proc = subprocess.Popen(cmd, stdin=in_fd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
+        if owned_fd:
+            try:
+                os.close(in_fd)
+            except OSError:
+                pass
         raise DecodeError("ffmpeg not installed")
+    except OSError:
+        if owned_fd:
+            try:
+                os.close(in_fd)
+            except OSError:
+                pass
+        raise DecodeError("unreadable")
 
     out = bytearray()
     err = bytearray()
@@ -318,6 +421,11 @@ def decode_ffmpeg(
             proc.stdout.close()
         if proc.stderr is not None:
             proc.stderr.close()
+        if owned_fd:
+            try:
+                os.close(in_fd)
+            except OSError:
+                pass
 
     if returncode != 0:
         detail = err.decode("utf-8", "replace").strip().splitlines()
@@ -339,24 +447,29 @@ def decode_file(
 ):
     if cancel_event is not None and cancel_event.is_set():
         raise DecodeError("cancelled")
-    if not os.path.isfile(path):
-        raise DecodeError("no such file")
+    fd, fmt = _open_regular_audio_fd(path, max_file_bytes=max_file_bytes)
     try:
-        size = os.path.getsize(path)
-    except OSError:
-        raise DecodeError("unreadable")
-    if size > max_file_bytes:
-        raise DecodeError("file too large")
-    samples = decode_wav(path, rate, max_duration_s=max_duration_s) if path.lower().endswith(".wav") else None
-    if samples is None:
-        samples = decode_ffmpeg(
-            path,
-            rate,
-            max_duration_s=max_duration_s,
-            timeout_s=timeout_s,
-            cancel_event=cancel_event,
-            deadline=deadline,
-        )
+        samples = None
+        if fmt == "wav":
+            os.lseek(fd, 0, os.SEEK_SET)
+            with os.fdopen(os.dup(fd), "rb") as wav_fp:
+                samples = decode_wav(wav_fp, rate, max_duration_s=max_duration_s)
+        if samples is None:
+            samples = decode_ffmpeg(
+                path,
+                rate,
+                max_duration_s=max_duration_s,
+                timeout_s=timeout_s,
+                cancel_event=cancel_event,
+                deadline=deadline,
+                input_format=fmt,
+                input_fd=fd,
+            )
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     if len(samples) == 0:
         raise DecodeError("empty")
     return samples
