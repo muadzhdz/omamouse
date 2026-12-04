@@ -103,6 +103,7 @@ Item {
       sendPause()
       sendLoad()
       send({ cmd: "volumes", click: clickVolume, scroll: effectiveScrollVolume })
+      if (soundEnabled && !lockProc.running) lockProc.running = true
     } else if (msg.evt === "loaded") {
       audition.loaded(msg)
       if (msg.failed && msg.failed.length > 0)
@@ -374,21 +375,27 @@ Item {
 
   Process {
     id: lockProc
-    command: ["omarchy-hyprland-session-locked"]
+    command: ["timeout", "1", "omarchy-hyprland-session-locked"]
 
     onExited: function(exitCode) {
       if (exitCode !== 0 && exitCode !== 1) {
         root.lockKnown = false
+        root.send({ cmd: "lease", unlocked: false })
         return
       }
       root.locked = exitCode === 0
       root.lockKnown = true
+      if (exitCode === 1 && root.soundEnabled) {
+        root.send({ cmd: "lease", unlocked: true })
+      } else {
+        root.send({ cmd: "lease", unlocked: false })
+      }
     }
   }
 
   Timer {
     id: lockPoll
-    interval: 1000
+    interval: 500
     repeat: true
     running: root.soundEnabled
     triggeredOnStart: true

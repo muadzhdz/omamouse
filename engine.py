@@ -640,8 +640,10 @@ class RelayClient:
         self.mixer = mixer
         self.emit = emit
         self.socket_path = socket_path
+        self.lock = threading.Lock()
         self.stopping = False
         self.paused = False
+        self.last_unlock_at = 0.0
         self.force_rescan = threading.Event()
         self.last_report = None
         self.sock = None
@@ -650,26 +652,54 @@ class RelayClient:
     def start(self):
         self.thread.start()
 
+    def _send_control(self, sock, payload):
+        if sock is None:
+            return
+        try:
+            sock.sendall(payload)
+        except OSError:
+            pass
+
+    def grant_lease(self):
+        with self.lock:
+            if self.paused or self.stopping:
+                return
+            self.last_unlock_at = time.monotonic()
+            sock = self.sock
+        self._send_control(sock, b'{"cmd":"lease","unlocked":true}\n')
+
+    def revoke_lease(self):
+        with self.lock:
+            self.last_unlock_at = 0.0
+            sock = self.sock
+        self._send_control(sock, b'{"cmd":"revoke"}\n')
+
     def set_paused(self, paused):
         next_paused = bool(paused)
-        self.paused = next_paused
-        self.force_rescan.set()
-        if next_paused:
+        with self.lock:
+            self.paused = next_paused
+            if next_paused:
+                self.last_unlock_at = 0.0
             sock = self.sock
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+        if next_paused and sock is not None:
+            self._send_control(sock, b'{"cmd":"revoke"}\n')
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self.force_rescan.set()
 
     def request_rescan(self):
         self.force_rescan.set()
 
     def stop(self):
-        self.stopping = True
+        with self.lock:
+            self.stopping = True
+            self.last_unlock_at = 0.0
+            sock = self.sock
         self.force_rescan.set()
-        sock = self.sock
         if sock is not None:
+            self._send_control(sock, b'{"cmd":"revoke"}\n')
             try:
                 sock.close()
             except OSError:
@@ -731,7 +761,16 @@ class RelayClient:
                     self._emit_devices(0, [], True)
                 self.force_rescan.wait(RESCAN_S)
                 continue
-            self.sock = sock
+            with self.lock:
+                self.sock = sock
+                send_initial_lease = (
+                    not self.paused
+                    and not self.stopping
+                    and self.last_unlock_at > 0.0
+                    and (time.monotonic() - self.last_unlock_at) <= 1.0
+                )
+            if send_initial_lease:
+                self._send_control(sock, b'{"cmd":"lease","unlocked":true}\n')
             buf = bytearray()
             try:
                 while not self.stopping and not self.paused:
@@ -762,7 +801,8 @@ class RelayClient:
                     if len(buf) > MAX_RELAY_LINE:
                         buf.clear()
             finally:
-                self.sock = None
+                with self.lock:
+                    self.sock = None
                 try:
                     sock.close()
                 except OSError:
@@ -873,6 +913,13 @@ def serve(lines, mixer, watcher, emit, loader=None):
                 mixer.set_paused(paused)
                 if hasattr(watcher, "set_paused"):
                     watcher.set_paused(paused)
+            elif cmd == "lease":
+                if msg.get("unlocked") is True:
+                    if hasattr(watcher, "grant_lease"):
+                        watcher.grant_lease()
+                else:
+                    if hasattr(watcher, "revoke_lease"):
+                        watcher.revoke_lease()
             elif cmd == "audition" and isinstance(msg.get("event"), str):
                 mixer.trigger(msg["event"], preview=True)
             elif cmd == "cancelPreview":
