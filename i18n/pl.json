@@ -7,7 +7,7 @@
   "button.preview": "Podgląd",
   "tooltip.on": "OmaMouse włączony",
   "tooltip.off": "OmaMouse wyłączony",
-  "error.permission": "Wymagana reguła uaccess",
+  "error.permission": "Wymagana reguła odczytu wskaźnika",
   "error.connecting": "Łączenie…",
   "error.starting": "Uruchamianie…",
   "error.nopacks": "Brak pakietów dźwięku",

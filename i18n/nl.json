@@ -7,7 +7,7 @@
   "button.preview": "Voorbeeld",
   "tooltip.on": "OmaMouse aan",
   "tooltip.off": "OmaMouse uit",
-  "error.permission": "uaccess-regel vereist",
+  "error.permission": "Leesregel voor aanwijzer vereist",
   "error.connecting": "Verbinden…",
   "error.starting": "Starten…",
   "error.nopacks": "Geen geluidspakketten",

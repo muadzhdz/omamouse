@@ -7,7 +7,7 @@
   "button.preview": "プレビュー",
   "tooltip.on": "OmaMouse オン",
   "tooltip.off": "OmaMouse オフ",
-  "error.permission": "uaccess ルールが必要です",
+  "error.permission": "ポインタ読取ルールが必要です",
   "error.connecting": "接続中…",
   "error.starting": "起動中…",
   "error.nopacks": "サウンドパックなし",

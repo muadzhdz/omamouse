@@ -14,21 +14,24 @@ No `input` group membership, no systemd daemon, and no compiled binary. Follows 
 - **Python 3** (standard library only — no third-party Python packages and no compiled binaries)
 - **`libpulse-simple.so.0`** (provided by PipeWire on Omarchy)
 - **`ffmpeg`** (optional, already shipped with Omarchy, used only if custom user soundpacks contain OGG/MP3/FLAC)
-- **Pointer-only `udev` `uaccess` rule** so `systemd-logind` grants your active desktop session read access to mouse and touchpad `evdev` nodes while keeping all keyboards locked to `root:input`:
+- **Pointer-only read-only `udev` ACL rule** so a dedicated `omamouse` group receives read-only (`r--`) access to mouse and touchpad `evdev` nodes while denying write access and keeping all keyboards locked to `root:input`:
 
 ```sh
+sudo groupadd -rf omamouse
+sudo usermod -aG omamouse "$USER"
 sudo install -Dm644 \
-  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-uaccess.rules \
-  /etc/udev/rules.d/70-omamouse-uaccess.rules
+  ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-readonly.rules \
+  /etc/udev/rules.d/70-omamouse-readonly.rules
 sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=input
 ```
 
-The rule applies immediately without a reboot or `input` group membership.
+Log out and back in once so your session picks up the new `omamouse` group membership. If upgrading from `1.0.0`, remove the legacy `/etc/udev/rules.d/70-omamouse-uaccess.rules` file before reloading `udev`.
 
 ### Privilege Boundary & Privacy
 
-- `udev/70-omamouse-uaccess.rules` explicitly enforces `ENV{ID_INPUT_KEYBOARD}!="1"`, so keyboard devices remain inaccessible to user processes.
+- `udev/70-omamouse-readonly.rules` enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and applies a read-only POSIX ACL (`g:omamouse:r`) via `setfacl` instead of read-write `uaccess`, so keyboard devices stay inaccessible and pointer devices cannot be written to.
+- `engine.py` opens pointer nodes `O_RDONLY`, enforces file size, duration, memory, and decode-time limits on custom soundpacks, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
 - `engine.py` runs as a supervised child of `omarchy-shell` (no standalone daemon) and exits when the plugin is disabled or the shell closes.
 - No events, coordinates, or analytics are ever logged to disk or sent over the network.
 - While the Omarchy session is locked (`omarchy-hyprland-session-locked`), `engine.py` pauses playback automatically.
@@ -118,10 +121,14 @@ Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatica
 omarchy plugin remove io.github.muadzhdz.omamouse
 ```
 
-Optionally remove the pointer `udev` rule as well:
+Optionally remove the pointer read-only `udev` rule and `omamouse` group as well:
 
 ```sh
-sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+sudo rm -f /etc/udev/rules.d/70-omamouse-readonly.rules /etc/udev/rules.d/70-omamouse-uaccess.rules
+sudo setfacl -x g:omamouse /dev/input/event* 2>/dev/null || true
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+sudo gpasswd -d "$USER" omamouse 2>/dev/null || true
+sudo groupdel omamouse 2>/dev/null || true
 ```
 
 ## License

@@ -7,7 +7,7 @@
   "button.preview": "Προεπισκόπηση",
   "tooltip.on": "OmaMouse ενεργό",
   "tooltip.off": "OmaMouse ανενεργό",
-  "error.permission": "Απαιτείται κανόνας uaccess",
+  "error.permission": "Απαιτείται κανόνας ανάγνωσης δείκτη",
   "error.connecting": "Σύνδεση…",
   "error.starting": "Εκκίνηση…",
   "error.nopacks": "Χωρίς πακέτα ήχου",

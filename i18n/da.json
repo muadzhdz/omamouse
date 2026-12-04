@@ -7,7 +7,7 @@
   "button.preview": "Forhåndsvisning",
   "tooltip.on": "OmaMouse til",
   "tooltip.off": "OmaMouse fra",
-  "error.permission": "Kræver uaccess-regel",
+  "error.permission": "Kræver læseregel for markør",
   "error.connecting": "Forbinder…",
   "error.starting": "Starter…",
   "error.nopacks": "Ingen lydpakker",

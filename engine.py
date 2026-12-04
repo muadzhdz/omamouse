@@ -25,6 +25,13 @@ RESCAN_S = 2.0
 DEFAULT_RATE = 48000
 SCROLL_MIN_GAP_S = 0.032
 HI_RES_STEP = 120
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_TAKE_DURATION_S = 2.0
+MAX_BANK_BYTES = 16 * 1024 * 1024
+MAX_BANK_FILES = 128
+DECODE_TIMEOUT_S = 5.0
+BANK_DECODE_TIMEOUT_S = 15.0
+FFMPEG_STDERR_CAP = 4096
 
 PA_STREAM_PLAYBACK = 1
 PA_SAMPLE_S16LE = 3
@@ -274,63 +281,219 @@ def to_stereo(samples, channels):
     return out
 
 
-def decode_wav(path, rate):
+def decode_wav(path, rate, max_duration_s=MAX_TAKE_DURATION_S):
+    max_frames = max(1, int(rate * max_duration_s))
     try:
         with wave.open(path, "rb") as w:
             if w.getsampwidth() != 2 or w.getframerate() != rate or w.getnchannels() not in (1, 2):
                 return None
-            samples = array.array("h", w.readframes(w.getnframes()))
+            channels = w.getnchannels()
+            if w.getnframes() > max_frames:
+                raise DecodeError("too long")
+            raw = w.readframes(max_frames + 1)
+            if len(raw) > max_frames * channels * 2:
+                raise DecodeError("too long")
+            samples = array.array("h", raw[: len(raw) // 2 * 2])
             if sys.byteorder != "little":
                 samples.byteswap()
-            return to_stereo(samples, w.getnchannels())
+            return to_stereo(samples, channels)
     except (wave.Error, EOFError):
         return None
 
 
-def decode_ffmpeg(path, rate):
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-f", "s16le", "-ac", "2", "-ar", str(rate), "-"]
+def decode_ffmpeg(
+    path,
+    rate,
+    max_duration_s=MAX_TAKE_DURATION_S,
+    timeout_s=DECODE_TIMEOUT_S,
+    cancel_event=None,
+    deadline=None,
+):
+    now = time.monotonic()
+    file_deadline = now + timeout_s
+    end_time = min(file_deadline, deadline) if deadline is not None else file_deadline
+    if cancel_event is not None and cancel_event.is_set():
+        raise DecodeError("cancelled")
+    if end_time <= now:
+        raise DecodeError("decode timed out")
+
+    max_pcm_bytes = max(4, int(rate * max_duration_s) * 4)
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        path,
+        "-t",
+        "%.3f" % (max_duration_s + 0.1),
+        "-f",
+        "s16le",
+        "-ac",
+        "2",
+        "-ar",
+        str(rate),
+        "-",
+    ]
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
         raise DecodeError("ffmpeg not installed")
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise DecodeError(detail[-1] if detail else "ffmpeg exit %d" % proc.returncode)
-    samples = array.array("h", proc.stdout[: len(proc.stdout) // 2 * 2])
+
+    out = bytearray()
+    err = bytearray()
+    stdout_fd = proc.stdout.fileno()
+    stderr_fd = proc.stderr.fileno()
+    os.set_blocking(stdout_fd, False)
+    os.set_blocking(stderr_fd, False)
+    open_fds = [stdout_fd, stderr_fd]
+
+    try:
+        while open_fds:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DecodeError("cancelled")
+            remaining = end_time - time.monotonic()
+            if remaining <= 0:
+                raise DecodeError("decode timed out")
+            readable, _, _ = select.select(open_fds, [], [], min(0.05, remaining))
+            for fd in readable:
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    open_fds.remove(fd)
+                    continue
+                if fd == stdout_fd:
+                    out.extend(chunk)
+                    if len(out) > max_pcm_bytes:
+                        raise DecodeError("too long")
+                else:
+                    if len(err) < FFMPEG_STDERR_CAP:
+                        err.extend(chunk[: FFMPEG_STDERR_CAP - len(err)])
+        remaining = max(0.05, end_time - time.monotonic())
+        try:
+            returncode = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise DecodeError("decode timed out")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+    if returncode != 0:
+        detail = err.decode("utf-8", "replace").strip().splitlines()
+        raise DecodeError(detail[-1] if detail else "ffmpeg exit %d" % returncode)
+    samples = array.array("h", out[: len(out) // 2 * 2])
     if sys.byteorder != "little":
         samples.byteswap()
     return samples
 
 
-def decode_file(path, rate):
+def decode_file(
+    path,
+    rate,
+    max_file_bytes=MAX_FILE_BYTES,
+    max_duration_s=MAX_TAKE_DURATION_S,
+    timeout_s=DECODE_TIMEOUT_S,
+    cancel_event=None,
+    deadline=None,
+):
+    if cancel_event is not None and cancel_event.is_set():
+        raise DecodeError("cancelled")
     if not os.path.isfile(path):
         raise DecodeError("no such file")
-    samples = decode_wav(path, rate) if path.lower().endswith(".wav") else None
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        raise DecodeError("unreadable")
+    if size > max_file_bytes:
+        raise DecodeError("file too large")
+    samples = decode_wav(path, rate, max_duration_s=max_duration_s) if path.lower().endswith(".wav") else None
     if samples is None:
-        samples = decode_ffmpeg(path, rate)
+        samples = decode_ffmpeg(
+            path,
+            rate,
+            max_duration_s=max_duration_s,
+            timeout_s=timeout_s,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
     if len(samples) == 0:
         raise DecodeError("empty")
     return samples
 
 
-def decode_sound_bank(directory, sound_map, rate):
+def decode_sound_bank(
+    directory,
+    sound_map,
+    rate,
+    max_file_bytes=MAX_FILE_BYTES,
+    max_duration_s=MAX_TAKE_DURATION_S,
+    max_bank_bytes=MAX_BANK_BYTES,
+    max_bank_files=MAX_BANK_FILES,
+    file_timeout_s=DECODE_TIMEOUT_S,
+    bank_timeout_s=BANK_DECODE_TIMEOUT_S,
+    cancel_event=None,
+):
     bank = {}
     failed = []
     cache = {}
+    total_bytes = 0
+    unique_files = 0
+    deadline = time.monotonic() + bank_timeout_s
     for event_name, files in sound_map.items():
+        if cancel_event is not None and cancel_event.is_set():
+            return {}, []
         if not isinstance(event_name, str) or not isinstance(files, list):
             continue
         takes = []
         for filename in files:
+            if cancel_event is not None and cancel_event.is_set():
+                return {}, []
             if not safe_file(filename):
                 failed.append("%s: invalid path" % str(filename))
                 continue
             if filename not in cache:
+                if unique_files >= max_bank_files:
+                    cache[filename] = None
+                    failed.append("%s: too many files" % filename)
+                    continue
+                if time.monotonic() >= deadline:
+                    cache[filename] = None
+                    failed.append("%s: bank decode timed out" % filename)
+                    continue
+                unique_files += 1
                 try:
-                    cache[filename] = decode_file(os.path.join(directory, filename), rate)
+                    samples = decode_file(
+                        os.path.join(directory, filename),
+                        rate,
+                        max_file_bytes=max_file_bytes,
+                        max_duration_s=max_duration_s,
+                        timeout_s=file_timeout_s,
+                        cancel_event=cancel_event,
+                        deadline=deadline,
+                    )
                 except DecodeError as exc:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return {}, []
                     cache[filename] = None
                     failed.append("%s: %s" % (filename, exc))
+                else:
+                    pcm_bytes = len(samples) * 2
+                    if total_bytes + pcm_bytes > max_bank_bytes:
+                        cache[filename] = None
+                        failed.append("%s: bank memory limit exceeded" % filename)
+                    else:
+                        total_bytes += pcm_bytes
+                        cache[filename] = samples
             if cache[filename] is not None:
                 takes.append(cache[filename])
         if takes:
@@ -372,16 +535,27 @@ class Mixer:
     def start(self):
         self.thread.start()
 
-    def load(self, directory, sound_map, click_vol, scroll_vol):
-        bank, failed = decode_sound_bank(directory, sound_map, self.rate)
+    def install_bank(self, bank, cancel_event=None):
         with self.cond:
             self.bank = bank
-            self._set_volumes_locked(click_vol, scroll_vol)
-            self.prewarm = bool(bank) and self.stream is None
+            self.prewarm = bool(bank) and self.stream is None and not self.paused
             self.cond.notify_all()
-            while self.prewarm and self.stream is None and not self.stopping:
-                self.cond.wait(1.0)
-        total_takes = sum(len(v) for v in bank.values())
+            deadline = time.monotonic() + 1.0
+            while self.prewarm and self.stream is None and not self.stopping and not self.paused:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.cond.wait(min(0.05, remaining))
+        return sum(len(v) for v in bank.values())
+
+    def load(self, directory, sound_map, click_vol, scroll_vol, cancel_event=None):
+        self.set_volumes(click_vol, scroll_vol)
+        bank, failed = decode_sound_bank(directory, sound_map, self.rate, cancel_event=cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, []
+        total_takes = self.install_bank(bank, cancel_event=cancel_event)
         return total_takes, failed
 
     def _clamp_gain(self, value, fallback):
@@ -407,7 +581,9 @@ class Mixer:
         with self.cond:
             self.paused = bool(paused)
             if self.paused:
+                self.prewarm = False
                 self.voices.clear()
+            self.cond.notify_all()
 
     def trigger(self, event_name, preview=False):
         now = time.monotonic()
@@ -747,37 +923,115 @@ class EvdevWatcher:
         self._close_all()
 
 
-def serve(lines, mixer, watcher, emit):
-    for line in lines:
-        try:
-            msg = json.loads(line)
-            cmd = msg["cmd"]
-        except (ValueError, TypeError, KeyError):
-            emit({"evt": "error", "msg": "bad command"})
-            continue
-        if cmd == "load" and isinstance(msg.get("dir"), str) and isinstance(msg.get("sounds"), dict):
-            count, failed = mixer.load(
-                msg["dir"],
-                msg["sounds"],
-                msg.get("clickVolume"),
-                msg.get("scrollVolume"),
-            )
-            event = {"evt": "loaded", "dir": msg["dir"], "takes": count, "failed": failed}
-            if "request" in msg:
-                event["request"] = msg["request"]
-            emit(event)
-        elif cmd == "volumes":
-            mixer.set_volumes(msg.get("click"), msg.get("scroll"))
-        elif cmd == "pause":
-            mixer.set_paused(msg.get("value") is True)
-        elif cmd == "audition" and isinstance(msg.get("event"), str):
-            mixer.trigger(msg["event"], preview=True)
-        elif cmd == "cancelPreview":
-            mixer.cancel_preview()
-        elif cmd == "rescan":
-            watcher.request_rescan()
-        else:
-            emit({"evt": "error", "msg": "bad command"})
+class SoundLoader:
+    def __init__(self, mixer, emit, decode_fn=None):
+        self.mixer = mixer
+        self.emit = emit
+        self.decode_fn = decode_fn or decode_sound_bank
+        self.cond = threading.Condition()
+        self.pending = None
+        self.cancel_event = threading.Event()
+        self.busy = False
+        self.stopping = False
+        self.thread = threading.Thread(target=self._run, name="omamouse-loader", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def submit(self, directory, sound_map, request=None):
+        with self.cond:
+            if self.stopping:
+                return
+            self.pending = (directory, sound_map, request)
+            self.cancel_event.set()
+            self.cond.notify_all()
+
+    def wait_idle(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self.cond:
+            while self.pending is not None or self.busy:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self.cond.wait(remaining)
+                else:
+                    self.cond.wait(0.05)
+            return True
+
+    def stop(self):
+        with self.cond:
+            self.stopping = True
+            self.pending = None
+            self.cancel_event.set()
+            self.cond.notify_all()
+        if self.thread.is_alive():
+            self.thread.join(1.0)
+
+    def _run(self):
+        while True:
+            with self.cond:
+                while self.pending is None and not self.stopping:
+                    self.busy = False
+                    self.cond.notify_all()
+                    self.cond.wait()
+                if self.stopping:
+                    self.busy = False
+                    self.cond.notify_all()
+                    return
+                directory, sound_map, request = self.pending
+                self.pending = None
+                cancel = threading.Event()
+                self.cancel_event = cancel
+                self.busy = True
+
+            bank, failed = self.decode_fn(directory, sound_map, self.mixer.rate, cancel_event=cancel)
+            with self.cond:
+                if self.stopping or cancel.is_set() or self.pending is not None:
+                    continue
+
+            count = self.mixer.install_bank(bank, cancel_event=cancel)
+            with self.cond:
+                if self.stopping or cancel.is_set() or self.pending is not None:
+                    continue
+
+            event = {"evt": "loaded", "dir": directory, "takes": count, "failed": failed}
+            if request is not None:
+                event["request"] = request
+            self.emit(event)
+
+
+def serve(lines, mixer, watcher, emit, loader=None):
+    owned_loader = loader is None
+    if owned_loader:
+        loader = SoundLoader(mixer, emit)
+        loader.start()
+    try:
+        for line in lines:
+            try:
+                msg = json.loads(line)
+                cmd = msg["cmd"]
+            except (ValueError, TypeError, KeyError):
+                emit({"evt": "error", "msg": "bad command"})
+                continue
+            if cmd == "load" and isinstance(msg.get("dir"), str) and isinstance(msg.get("sounds"), dict):
+                mixer.set_volumes(msg.get("clickVolume"), msg.get("scrollVolume"))
+                loader.submit(msg["dir"], msg["sounds"], msg.get("request"))
+            elif cmd == "volumes":
+                mixer.set_volumes(msg.get("click"), msg.get("scroll"))
+            elif cmd == "pause":
+                mixer.set_paused(msg.get("value") is True)
+            elif cmd == "audition" and isinstance(msg.get("event"), str):
+                mixer.trigger(msg["event"], preview=True)
+            elif cmd == "cancelPreview":
+                mixer.cancel_preview()
+            elif cmd == "rescan":
+                watcher.request_rescan()
+            else:
+                emit({"evt": "error", "msg": "bad command"})
+    finally:
+        if owned_loader:
+            loader.stop()
 
 
 def main():
@@ -797,13 +1051,16 @@ def main():
 
     mixer = Mixer(lib, emit)
     watcher = EvdevWatcher(mixer, emit)
+    loader = SoundLoader(mixer, emit)
     mixer.start()
     watcher.start()
+    loader.start()
     emit({"evt": "ready"})
     try:
-        serve(iter(sys.stdin.readline, ""), mixer, watcher, emit)
+        serve(iter(sys.stdin.readline, ""), mixer, watcher, emit, loader=loader)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
+    loader.stop()
     watcher.stop()
     mixer.stop()
     watcher.thread.join(1.0)

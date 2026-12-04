@@ -7,7 +7,7 @@
   "button.preview": "معاينة",
   "tooltip.on": "OmaMouse مفعل",
   "tooltip.off": "OmaMouse متوقف",
-  "error.permission": "يتطلب قاعدة uaccess للمؤشر",
+  "error.permission": "يتطلب قاعدة قراءة للمؤشر",
   "error.connecting": "جارٍ الاتصال…",
   "error.starting": "جارٍ التشغيل…",
   "error.nopacks": "لا توجد حزم صوتية",

@@ -7,7 +7,7 @@
   "button.preview": "Преглед",
   "tooltip.on": "OmaMouse вкл.",
   "tooltip.off": "OmaMouse изкл.",
-  "error.permission": "Нужно е uaccess правило",
+  "error.permission": "Нужно е правило за четене на показалеца",
   "error.connecting": "Свързване…",
   "error.starting": "Стартиране…",
   "error.nopacks": "Няма звукови пакети",

@@ -7,7 +7,7 @@
   "button.preview": "Náhled",
   "tooltip.on": "OmaMouse zapnuto",
   "tooltip.off": "OmaMouse vypnuto",
-  "error.permission": "Vyžaduje pravidlo uaccess",
+  "error.permission": "Vyžaduje pravidlo čtení ukazatele",
   "error.connecting": "Připojování…",
   "error.starting": "Spouštění…",
   "error.nopacks": "Žádné zvukové balíčky",

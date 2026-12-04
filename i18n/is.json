@@ -7,7 +7,7 @@
   "button.preview": "Forskoðun",
   "tooltip.on": "OmaMouse á",
   "tooltip.off": "OmaMouse af",
-  "error.permission": "Þarfnast uaccess-reglu",
+  "error.permission": "Þarf lesreglu fyrir bendil",
   "error.connecting": "Tengist…",
   "error.starting": "Ræsir…",
   "error.nopacks": "Engir hljóðpakkar",
