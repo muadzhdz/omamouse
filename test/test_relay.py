@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -658,6 +660,23 @@ class RelayTests(unittest.TestCase):
             finally:
                 cli.close()
                 server.close()
+
+    def test_readme_privileged_sha256_matches_files(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo_root, "README.md"), "r", encoding="utf-8") as fp:
+            readme = fp.read()
+        expected = {
+            "omamouse-input": os.path.join(repo_root, "system", "omamouse_input.py"),
+            "omamouse-input.service": os.path.join(repo_root, "system", "omamouse-input.service"),
+            "70-omamouse-readonly.rules": os.path.join(repo_root, "udev", "70-omamouse-readonly.rules"),
+        }
+        for staged_name, file_path in expected.items():
+            with open(file_path, "rb") as fp:
+                actual = hashlib.sha256(fp.read()).hexdigest()
+            pattern = r"([0-9a-f]{64})  \$stage/" + re.escape(staged_name)
+            match = re.search(pattern, readme)
+            self.assertIsNotNone(match, f"missing sha256 entry for {staged_name}")
+            self.assertEqual(match.group(1), actual)
 
 
 if __name__ == "__main__":

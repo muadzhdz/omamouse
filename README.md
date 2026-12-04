@@ -19,6 +19,25 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
 ```sh
 (
   set -e
+  plugin_dir="$HOME/.config/omarchy/plugins/io.github.muadzhdz.omamouse"
+  if [ -n "${OMAMOUSE_COMMIT:-}" ] && [ -d "$plugin_dir/.git" ]; then
+    head_rev=$(git -C "$plugin_dir" rev-parse --verify HEAD)
+    if [ "$head_rev" != "$OMAMOUSE_COMMIT" ]; then
+      echo "Checkout HEAD ($head_rev) does not match OMAMOUSE_COMMIT ($OMAMOUSE_COMMIT); aborting." >&2
+      exit 1
+    fi
+  fi
+  stage=$(sudo mktemp -d /run/omamouse-install.XXXXXX)
+  trap 'sudo rm -rf "$stage"' EXIT
+  sudo chmod 700 "$stage"
+  sudo install -m 600 -- "$plugin_dir/system/omamouse_input.py" "$stage/omamouse-input"
+  sudo install -m 600 -- "$plugin_dir/system/omamouse-input.service" "$stage/omamouse-input.service"
+  sudo install -m 600 -- "$plugin_dir/udev/70-omamouse-readonly.rules" "$stage/70-omamouse-readonly.rules"
+  sudo sha256sum -c <<EOF
+aaadf956bba9cd76685361f98088aefad8b4546d11bcd4c4bd8336b01b3397b5  $stage/omamouse-input
+e9d1f9d4075ef43a8d60f4458af712075589b3f82e83d93114f58a21ab690e4b  $stage/omamouse-input.service
+6fe7df09c5973abe9f94e2706295f6a2605344942e9204a993972df1f05a7b3f  $stage/70-omamouse-readonly.rules
+EOF
   sudo install -d -m 755 /var/lib/omamouse
   if ! getent group omamouse >/dev/null; then
     sudo groupadd -r omamouse
@@ -47,15 +66,9 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
       exit 1
     fi
   fi
-  sudo install -Dm755 \
-    ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse_input.py \
-    /usr/local/libexec/omamouse-input
-  sudo install -Dm644 \
-    ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/system/omamouse-input.service \
-    /etc/systemd/system/omamouse-input.service
-  sudo install -Dm644 \
-    ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse/udev/70-omamouse-readonly.rules \
-    /etc/udev/rules.d/70-omamouse-readonly.rules
+  sudo install -Dm755 "$stage/omamouse-input" /usr/local/libexec/omamouse-input
+  sudo install -Dm644 "$stage/omamouse-input.service" /etc/systemd/system/omamouse-input.service
+  sudo install -Dm644 "$stage/70-omamouse-readonly.rules" /etc/udev/rules.d/70-omamouse-readonly.rules
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=input
   sudo systemctl daemon-reload
@@ -63,16 +76,33 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
 )
 ```
 
-Fresh installs take effect immediately without adding your user to any group or rebooting. Setup verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
+Fresh installs take effect immediately without adding your user to any group or rebooting. Setup copies the three privileged files into a root-owned `0700` staging directory, verifies their exact SHA-256 digests (and `OMAMOUSE_COMMIT` when set on a git checkout) before installing or activating them, verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
-If you previously installed the legacy `1.0.0` `uaccess` rule or added your login user to the `omamouse` group, remove the legacy rule and group membership first, clear any legacy per-user ACL granted by `70-omamouse-uaccess.rules`, verify ownership of any existing `omamouse` account (adopt an earlier OmaMouse system user with `sudo usermod -c "OmaMouse input relay" omamouse` after inspecting `getent passwd omamouse`), then re-run the setup block above and **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` clears any sticky `uaccess` tag left by the removed `1.0.0` rule:
+If you previously installed the legacy `1.0.0` `uaccess` rule or added your login user to the `omamouse` group, remove the legacy rule and group membership first, remove the legacy per-user ACL only on `seat0` non-keyboard/non-joystick pointer devices while preserving existing ACL masks (`setfacl -n`), verify ownership of any existing `omamouse` account (adopt an earlier OmaMouse system user with `sudo usermod -c "OmaMouse input relay" omamouse` after inspecting `getent passwd omamouse`), then re-run the setup block above and **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` clears any sticky `uaccess` tag left by the removed `1.0.0` rule:
 
 ```sh
-sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules
-sudo gpasswd -d "$USER" omamouse 2>/dev/null || true
-sudo setfacl -x "u:$USER" /dev/input/event* 2>/dev/null || true
+if [ -f /etc/udev/rules.d/70-omamouse-uaccess.rules ]; then
+  sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules
+  for dev in /dev/input/event*; do
+    [ -c "$dev" ] || continue
+    props=$(udevadm info -q property "$dev" 2>/dev/null)
+    seat=$(printf '%s\n' "$props" | awk -F= '$1=="ID_SEAT" {print $2; exit}')
+    [ -z "$seat" ] || [ "$seat" = "seat0" ] || continue
+    case "$props" in
+      *ID_INPUT_KEYBOARD=1*|*ID_INPUT_JOYSTICK=1*) continue ;;
+      *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*)
+        if getfacl -cp "$dev" 2>/dev/null | grep -q "^user:$USER:"; then
+          sudo setfacl -n -x "u:$USER" -- "$dev"
+        fi
+        ;;
+    esac
+  done
+fi
+if getent group omamouse 2>/dev/null | cut -d: -f4 | tr ',' '\n' | grep -qx "$USER"; then
+  sudo gpasswd -d "$USER" omamouse
+fi
 ```
 
 After replugging/rebooting, verify that your login user is not in `omamouse` or `input`, `omamouse-input.service` is active, and every connected non-keyboard pointer node shows `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-`, and **no** `uaccess` in `TAGS`:
@@ -104,11 +134,15 @@ done
 
 ## Install
 
+Install from the verified Omarchy plugin marketplace snapshot, or if installing directly from git, pin your checkout to the reviewed commit SHA listed in the marketplace before running the privileged setup:
+
 ```sh
 omarchy plugin add https://github.com/muadzhdz/omamouse.git --enable
+OMAMOUSE_COMMIT="<reviewed-commit-sha>"
+git -C ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse checkout --detach "$OMAMOUSE_COMMIT"
 ```
 
-Then install the pointer-only `udev` rule shown in [Requirements & Permissions](#requirements--permissions).
+Then run the verified setup block in [Requirements & Permissions](#requirements--permissions), which checks `OMAMOUSE_COMMIT` (when set) and validates the root-staged SHA-256 checksums of `omamouse-input`, `omamouse-input.service`, and `70-omamouse-readonly.rules` before installing or activating them.
 
 ## Usage
 
@@ -187,13 +221,30 @@ Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatica
 omarchy plugin remove io.github.muadzhdz.omamouse
 ```
 
-Optionally remove the pointer relay service, `udev` rule, OmaMouse ACL entry (preserving unrelated ACL grants and masks via `setfacl -n`), and only the `omamouse` principals whose exact UID/GID was recorded as created by setup:
+Optionally remove the pointer relay service, `udev` rule, OmaMouse ACL entry (limited to `seat0` non-keyboard/non-joystick pointer devices that carry `group:omamouse:`, preserving unrelated ACL grants and masks via `setfacl -n`), and only the `omamouse` principals whose exact UID/GID was recorded as created by setup:
 
 ```sh
 sudo systemctl disable --now omamouse-input.service 2>/dev/null || true
-sudo rm -f /etc/systemd/system/omamouse-input.service /usr/local/libexec/omamouse-input /etc/udev/rules.d/70-omamouse-readonly.rules /etc/udev/rules.d/70-omamouse-uaccess.rules
+had_omamouse_rule=0
+[ -f /etc/udev/rules.d/70-omamouse-readonly.rules ] && had_omamouse_rule=1
+sudo rm -f /etc/systemd/system/omamouse-input.service /usr/local/libexec/omamouse-input /etc/udev/rules.d/70-omamouse-readonly.rules
 sudo systemctl daemon-reload
-sudo setfacl -n -x g:omamouse /dev/input/event* 2>/dev/null || true
+if [ "$had_omamouse_rule" = 1 ] || [ -f /var/lib/omamouse/managed-principals ]; then
+  for dev in /dev/input/event*; do
+    [ -c "$dev" ] || continue
+    props=$(udevadm info -q property "$dev" 2>/dev/null)
+    seat=$(printf '%s\n' "$props" | awk -F= '$1=="ID_SEAT" {print $2; exit}')
+    [ -z "$seat" ] || [ "$seat" = "seat0" ] || continue
+    case "$props" in
+      *ID_INPUT_KEYBOARD=1*|*ID_INPUT_JOYSTICK=1*) continue ;;
+      *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*)
+        if getfacl -cp "$dev" 2>/dev/null | grep -q "^group:omamouse:"; then
+          sudo setfacl -n -x g:omamouse -- "$dev"
+        fi
+        ;;
+    esac
+  done
+fi
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
 if [ -f /var/lib/omamouse/managed-principals ]; then
   managed_uid=$(awk -F= '$1=="user" {print $2; exit}' /var/lib/omamouse/managed-principals)
