@@ -641,6 +641,7 @@ class RelayClient:
         self.emit = emit
         self.socket_path = socket_path
         self.stopping = False
+        self.paused = False
         self.force_rescan = threading.Event()
         self.last_report = None
         self.sock = None
@@ -648,6 +649,18 @@ class RelayClient:
 
     def start(self):
         self.thread.start()
+
+    def set_paused(self, paused):
+        next_paused = bool(paused)
+        self.paused = next_paused
+        self.force_rescan.set()
+        if next_paused:
+            sock = self.sock
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
     def request_rescan(self):
         self.force_rescan.set()
@@ -709,15 +722,19 @@ class RelayClient:
     def run(self):
         while not self.stopping:
             self.force_rescan.clear()
+            if self.paused:
+                self.force_rescan.wait(0.5)
+                continue
             sock = self._connect()
             if sock is None:
-                self._emit_devices(0, [], True)
+                if not self.paused:
+                    self._emit_devices(0, [], True)
                 self.force_rescan.wait(RESCAN_S)
                 continue
             self.sock = sock
             buf = bytearray()
             try:
-                while not self.stopping:
+                while not self.stopping and not self.paused:
                     if self.force_rescan.is_set():
                         self.force_rescan.clear()
                         break
@@ -750,7 +767,7 @@ class RelayClient:
                     sock.close()
                 except OSError:
                     pass
-                if not self.stopping:
+                if not self.stopping and not self.paused:
                     self._emit_devices(0, [], True)
                     self.force_rescan.wait(0.5)
 
@@ -852,7 +869,10 @@ def serve(lines, mixer, watcher, emit, loader=None):
             elif cmd == "volumes":
                 mixer.set_volumes(msg.get("click"), msg.get("scroll"))
             elif cmd == "pause":
-                mixer.set_paused(msg.get("value") is True)
+                paused = msg.get("value") is True
+                mixer.set_paused(paused)
+                if hasattr(watcher, "set_paused"):
+                    watcher.set_paused(paused)
             elif cmd == "audition" and isinstance(msg.get("event"), str):
                 mixer.trigger(msg["event"], preview=True)
             elif cmd == "cancelPreview":
@@ -891,6 +911,8 @@ def main(argv=None):
     mixer = Mixer(lib, emit)
     relay = RelayClient(mixer, emit)
     loader = SoundLoader(mixer, emit)
+    mixer.set_paused(True)
+    relay.set_paused(True)
     mixer.start()
     relay.start()
     loader.start()
