@@ -83,7 +83,7 @@ Item {
 
   function revokeLeaseOnly() {
     lockEpoch += 1
-    send({ cmd: "lease", unlocked: false })
+    send({ cmd: "lease", unlocked: false, locked: false })
   }
 
   function revokeLease(markLocked) {
@@ -94,7 +94,7 @@ Item {
     } else {
       lockKnown = false
     }
-    send({ cmd: "lease", unlocked: false })
+    send({ cmd: "lease", unlocked: false, locked: markLocked === true })
   }
 
   function startLockProbe() {
@@ -434,14 +434,14 @@ Item {
       if (exitCode === 0) {
         root.locked = true
         root.lockKnown = true
-        root.send({ cmd: "lease", unlocked: false })
+        root.send({ cmd: "lease", unlocked: false, locked: true })
       } else if (exitCode === 1 && !stale && root.soundEnabled) {
         root.locked = false
         root.lockKnown = true
         root.send({ cmd: "lease", unlocked: true })
       } else {
         root.lockKnown = false
-        root.send({ cmd: "lease", unlocked: false })
+        root.send({ cmd: "lease", unlocked: false, locked: false })
         if (stale && root.soundEnabled) queued = true
       }
       if (queued && root.soundEnabled) Qt.callLater(function() { root.startLockProbe() })

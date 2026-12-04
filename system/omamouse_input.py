@@ -790,9 +790,22 @@ class RelayServer:
             self._drop_client(fd)
             return
         cmd = msg.get("cmd")
+        seq = msg.get("seq")
+        if seq is not None:
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq <= 0:
+                self._drop_client(fd)
+                return
+            if seq <= client["last_seq"]:
+                return
+            client["last_seq"] = seq
+        elif client["last_seq"] > 0:
+            self._drop_client(fd)
+            return
         if cmd == "revoke" or (cmd == "lease" and msg.get("unlocked") is not True):
             client["lease_session"] = None
             client["lease_until"] = 0.0
+            if msg.get("lock") is True or msg.get("locked") is True:
+                self._drop_client(fd)
             return
         if cmd == "lease" and msg.get("unlocked") is True:
             state = self._sync_seat_state()
@@ -876,6 +889,7 @@ class RelayServer:
                 "last_report": None,
                 "lease_session": None,
                 "lease_until": 0.0,
+                "last_seq": 0,
                 "buf": bytearray(),
             }
             report, payload = self._device_payload()
