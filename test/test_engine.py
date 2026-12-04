@@ -583,6 +583,58 @@ class EngineTests(unittest.TestCase):
                 relay.thread.join(1.0)
                 srv.close()
 
+    def test_repeated_unpause_and_rescan_keep_relay_connection_stable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(2.0)
+
+            events = []
+            lib = FakePulse()
+            mixer = engine.Mixer(lib, events.append)
+            relay = engine.RelayClient(mixer, events.append, socket_path=sock_path)
+            relay.start()
+            try:
+                conn, _ = srv.accept()
+                conn.settimeout(2.0)
+                deadline = time.monotonic() + 2.0
+                while relay.sock is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+
+                engine.serve([json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0})], mixer, relay, events.append)
+                self.assertEqual(
+                    json.loads(conn.recv(1024).decode("utf-8").strip()),
+                    {"cmd": "lease", "unlocked": True, "seq": 1},
+                )
+
+                events.clear()
+                engine.serve(
+                    [
+                        json.dumps({"cmd": "pause", "value": False, "lockGen": 0}),
+                        json.dumps({"cmd": "rescan"}),
+                        json.dumps({"cmd": "pause", "value": False, "lockGen": 0}),
+                        json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0}),
+                    ],
+                    mixer,
+                    relay,
+                    events.append,
+                )
+                self.assertEqual(
+                    json.loads(conn.recv(1024).decode("utf-8").strip()),
+                    {"cmd": "lease", "unlocked": True, "seq": 2},
+                )
+                srv.settimeout(0.2)
+                with self.assertRaises(socket.timeout):
+                    srv.accept()
+                self.assertFalse(any(e.get("evt") == "devices" and e.get("permissionDenied") for e in events))
+                conn.close()
+            finally:
+                relay.stop()
+                relay.thread.join(1.0)
+                srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

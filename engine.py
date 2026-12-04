@@ -737,12 +737,15 @@ class RelayClient:
 
     def set_paused(self, paused, lock=False, lock_gen=None):
         next_paused = bool(paused)
+        wake = False
         with self.lock:
             if not next_paused:
                 if not self._valid_lock_gen(lock_gen):
                     return False
+                was_paused = self.paused
                 self.paused = False
                 self._set_mixer_paused(False)
+                wake = was_paused or self.sock is None
             else:
                 if lock:
                     self.lock_generation += 1
@@ -758,7 +761,9 @@ class RelayClient:
                         sock.close()
                     except OSError:
                         pass
-        self.force_rescan.set()
+                wake = True
+        if wake:
+            self.force_rescan.set()
         return True
 
     def request_rescan(self):
@@ -851,9 +856,6 @@ class RelayClient:
             buf = bytearray()
             try:
                 while not self.stopping and not self.paused:
-                    if self.force_rescan.is_set():
-                        self.force_rescan.clear()
-                        break
                     try:
                         readable, _, _ = select.select([sock], [], [], 0.25)
                     except (OSError, ValueError):
