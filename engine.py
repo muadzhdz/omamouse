@@ -654,6 +654,7 @@ class RelayClient:
         self.stopping = False
         self.paused = False
         self.control_seq = 0
+        self.lock_generation = 0
         self.force_rescan = threading.Event()
         self.last_report = None
         self.sock = None
@@ -670,26 +671,83 @@ class RelayClient:
         except OSError:
             pass
 
-    def grant_lease(self):
+    def _set_mixer_paused(self, paused):
+        if hasattr(self.mixer, "set_paused"):
+            self.mixer.set_paused(paused)
+
+    def _valid_lock_gen(self, lock_gen):
+        return isinstance(lock_gen, int) and not isinstance(lock_gen, bool) and lock_gen == self.lock_generation
+
+    def get_lock_generation(self):
         with self.lock:
-            if self.paused or self.stopping or self.sock is None:
-                return
+            return self.lock_generation
+
+    def on_lock_transition(self):
+        with self.lock:
+            self.lock_generation += 1
+            gen = self.lock_generation
+            self.paused = True
+            self._set_mixer_paused(True)
+            self.control_seq += 1
+            sock = self.sock
+            self.sock = None
+            if sock is not None:
+                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
+                self._send_control(sock, payload)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self.force_rescan.set()
+        return gen
+
+    def grant_lease(self, lock_gen=None):
+        with self.lock:
+            if self.paused or self.stopping or self.sock is None or not self._valid_lock_gen(lock_gen):
+                return False
             self.control_seq += 1
             payload = (json.dumps({"cmd": "lease", "unlocked": True, "seq": self.control_seq}) + "\n").encode("utf-8")
             self._send_control(self.sock, payload)
+            return True
 
     def revoke_lease(self, lock=False):
+        advanced = None
         with self.lock:
+            if lock:
+                if not self.paused or self.sock is not None:
+                    self.lock_generation += 1
+                    advanced = self.lock_generation
+                self.paused = True
+                self._set_mixer_paused(True)
             self.control_seq += 1
-            if self.sock is not None:
+            sock = self.sock
+            if lock:
+                self.sock = None
+            if sock is not None:
                 payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": bool(lock)}) + "\n").encode("utf-8")
-                self._send_control(self.sock, payload)
+                self._send_control(sock, payload)
+                if lock:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+        if lock:
+            self.force_rescan.set()
+        return advanced
 
-    def set_paused(self, paused, lock=False):
+    def set_paused(self, paused, lock=False, lock_gen=None):
         next_paused = bool(paused)
         with self.lock:
-            self.paused = next_paused
-            if next_paused:
+            if not next_paused:
+                if not self._valid_lock_gen(lock_gen):
+                    return False
+                self.paused = False
+                self._set_mixer_paused(False)
+            else:
+                if lock:
+                    self.lock_generation += 1
+                self.paused = True
+                self._set_mixer_paused(True)
                 self.control_seq += 1
                 sock = self.sock
                 self.sock = None
@@ -701,6 +759,7 @@ class RelayClient:
                     except OSError:
                         pass
         self.force_rescan.set()
+        return True
 
     def request_rescan(self):
         self.force_rescan.set()
@@ -778,6 +837,7 @@ class RelayClient:
                 continue
             with self.lock:
                 connected = not self.paused and not self.stopping
+                gen = self.lock_generation
                 if connected:
                     self.sock = sock
                     self.control_seq = 0
@@ -787,7 +847,7 @@ class RelayClient:
                 except OSError:
                     pass
                 continue
-            self.emit({"evt": "relayConnected"})
+            self.emit({"evt": "relayConnected", "lockGen": gen})
             buf = bytearray()
             try:
                 while not self.stopping and not self.paused:
@@ -928,16 +988,19 @@ def serve(lines, mixer, watcher, emit, loader=None):
                 mixer.set_volumes(msg.get("click"), msg.get("scroll"))
             elif cmd == "pause":
                 paused = msg.get("value") is True
-                mixer.set_paused(paused)
                 if hasattr(watcher, "set_paused"):
-                    watcher.set_paused(paused)
+                    watcher.set_paused(paused, lock=msg.get("locked") is True, lock_gen=msg.get("lockGen"))
+                else:
+                    mixer.set_paused(paused)
             elif cmd == "lease":
                 if msg.get("unlocked") is True:
                     if hasattr(watcher, "grant_lease"):
-                        watcher.grant_lease()
+                        watcher.grant_lease(lock_gen=msg.get("lockGen"))
                 else:
                     if hasattr(watcher, "revoke_lease"):
-                        watcher.revoke_lease(lock=msg.get("locked") is True)
+                        advanced = watcher.revoke_lease(lock=msg.get("locked") is True)
+                        if advanced is not None:
+                            emit({"evt": "lockGen", "lockGen": advanced})
             elif cmd == "audition" and isinstance(msg.get("event"), str):
                 mixer.trigger(msg["event"], preview=True)
             elif cmd == "cancelPreview":
@@ -1188,21 +1251,19 @@ def main(argv=None):
     loader = SoundLoader(mixer, emit)
 
     def on_shell_lock():
-        mixer.set_paused(True)
-        relay.set_paused(True, lock=True)
-        emit({"evt": "shellLock", "locked": True})
+        gen = relay.on_lock_transition()
+        emit({"evt": "shellLock", "locked": True, "lockGen": gen})
 
     def on_shell_unlock():
-        emit({"evt": "shellLock", "locked": False})
+        emit({"evt": "shellLock", "locked": False, "lockGen": relay.get_lock_generation()})
 
     lock_watcher = ShellLockWatcher(resolve_shell_log_path, on_shell_lock, on_shell_unlock)
-    mixer.set_paused(True)
     relay.set_paused(True)
     mixer.start()
     relay.start()
     loader.start()
     lock_watcher.start()
-    emit({"evt": "ready"})
+    emit({"evt": "ready", "lockGen": relay.get_lock_generation()})
     try:
         serve(iter(sys.stdin.readline, ""), mixer, relay, emit, loader=loader)
     except (BrokenPipeError, KeyboardInterrupt):
