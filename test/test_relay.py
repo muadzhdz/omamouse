@@ -169,26 +169,39 @@ class RelayTests(unittest.TestCase):
             self.assertFalse(omamouse_input.verify_peer_process(204, 1000, seat_open, proc_root=proc_root))
             self.assertFalse(omamouse_input.verify_peer_process(201, 1001, seat_open, proc_root=proc_root))
 
-    def test_relay_server_rejects_ineligible_before_slots_and_evicts_on_lock(self):
+    def test_relay_server_rejects_ineligible_without_sync_refresh_and_evicts_on_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "events.sock")
             current_uid = os.getuid()
             seat_box = [{
                 "seat": "seat0",
                 "session": "1",
-                "uid": current_uid,
+                "uid": current_uid + 1,
                 "devices": frozenset(("13:73",)),
                 "locked": False,
             }]
+            refresh_calls = [0]
+            auth_calls = [0]
             allow_peer = [False]
+
+            def count_seat(check_lock):
+                refresh_calls[0] += 1
+                return seat_box[0]
+
+            def count_auth(pid, uid, st):
+                auth_calls[0] += 1
+                return allow_peer[0] and st is not None and not st["locked"] and uid == st["uid"]
 
             server = omamouse_input.RelayServer(
                 socket_path=sock_path,
-                seat_state_fn=lambda _check_lock: seat_box[0],
-                peer_auth_fn=lambda pid, uid, st: allow_peer[0] and st is not None and not st["locked"] and uid == st["uid"],
+                seat_state_fn=count_seat,
+                peer_auth_fn=count_auth,
                 probe_fn=lambda p: (None, False),
                 glob_fn=lambda: [],
             )
+            server.seat_monitor.refresh_once(force_lock=True)
+            server._sync_seat_state()
+            self.assertEqual(refresh_calls[0], 1)
             server.open_socket()
             bad_socks = []
             good_sock = None
@@ -199,6 +212,21 @@ class RelayTests(unittest.TestCase):
                     bad_socks.append(s)
                 server.accept_clients()
                 self.assertEqual(len(server.clients), 0)
+                self.assertEqual(refresh_calls[0], 1)
+                self.assertEqual(auth_calls[0], 0)
+
+                seat_box[0] = dict(seat_box[0], uid=current_uid)
+                server.seat_monitor.refresh_once(force_lock=True)
+                server._sync_seat_state()
+                self.assertEqual(refresh_calls[0], 2)
+
+                s_same_uid_bad = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s_same_uid_bad.connect(sock_path)
+                bad_socks.append(s_same_uid_bad)
+                server.accept_clients()
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(refresh_calls[0], 2)
+                self.assertEqual(auth_calls[0], 1)
 
                 allow_peer[0] = True
                 good_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -206,6 +234,7 @@ class RelayTests(unittest.TestCase):
                 good_sock.settimeout(0.3)
                 server.accept_clients()
                 self.assertEqual(len(server.clients), 1)
+                self.assertEqual(refresh_calls[0], 2)
                 initial = json.loads(good_sock.recv(4096).decode("utf-8").strip())
                 self.assertEqual(initial["evt"], "devices")
 
@@ -218,7 +247,8 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(evt, {"evt": "pointer", "name": "left_down"})
 
                 seat_box[0] = dict(seat_box[0], locked=True)
-                server._refresh_seat_state(force=True)
+                server.seat_monitor.refresh_once(force_lock=True)
+                server._sync_seat_state()
                 self.assertEqual(len(server.clients), 0)
                 self.assertEqual(good_sock.recv(4096), b"")
             finally:
