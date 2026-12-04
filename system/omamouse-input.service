@@ -1,0 +1,39 @@
+[Unit]
+Description=OmaMouse read-only pointer event relay
+After=systemd-udevd.service systemd-logind.service
+
+[Service]
+Type=simple
+User=omamouse
+Group=omamouse
+RuntimeDirectory=omamouse
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I -u /usr/local/libexec/omamouse-input
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+DevicePolicy=closed
+DeviceAllow=char-input r
+ReadOnlyPaths=/dev/input /run/systemd/seats /run/systemd/sessions
+
+[Install]
+WantedBy=multi-user.target

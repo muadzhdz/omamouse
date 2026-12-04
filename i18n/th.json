@@ -7,7 +7,7 @@
   "button.preview": "ทดลองฟัง",
   "tooltip.on": "OmaMouse เปิด",
   "tooltip.off": "OmaMouse ปิด",
-  "error.permission": "ต้องมีกฎอ่านพอยน์เตอร์",
+  "error.permission": "ต้องตั้งค่าบริการพอยน์เตอร์",
   "error.connecting": "กำลังเชื่อมต่อ…",
   "error.starting": "กำลังเริ่ม…",
   "error.nopacks": "ไม่พบชุดเสียง",

@@ -7,7 +7,7 @@
   "button.preview": "Anteprima",
   "tooltip.on": "OmaMouse attivo",
   "tooltip.off": "OmaMouse disattivo",
-  "error.permission": "Richiede regola di lettura puntatore",
+  "error.permission": "Richiede configurazione relay puntatore",
   "error.connecting": "Connessione…",
   "error.starting": "Avvio…",
   "error.nopacks": "Nessun pacchetto audio",

@@ -2,6 +2,7 @@ import array
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,13 @@ class EngineTests(unittest.TestCase):
         self.project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.soundpacks_dir = os.path.join(self.project_root, "soundpacks")
 
+    def _write_wav(self, path, rate, frames, channels=1):
+        with wave.open(path, "wb") as w:
+            w.setnchannels(channels)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(b"\x00\x00" * frames * channels)
+
     def test_all_eleven_real_soundpacks_decode_and_have_unique_scrolls(self):
         packs = sorted(os.listdir(self.soundpacks_dir))
         self.assertEqual(len(packs), 11)
@@ -73,102 +81,6 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(mixer.trigger("left_down", preview=True))
         chunk = mixer.mix()
         self.assertEqual(len(chunk), mixer.chunk_samples * 2)
-
-    def test_evdev_event_mapping_handles_clicks_and_scroll(self):
-        triggered = []
-
-        class StubMixer:
-            def trigger(self, name, preview=False):
-                triggered.append(name)
-
-        watcher = engine.EvdevWatcher(StubMixer(), lambda _: None)
-        dev_rel = {"has_rel_wheel": True, "hi_res_accum": 0, "hi_res_h_accum": 0}
-        watcher._handle_event(dev_rel, engine.EV_KEY, engine.BTN_LEFT, 1)
-        watcher._handle_event(dev_rel, engine.EV_KEY, engine.BTN_LEFT, 0)
-        watcher._handle_event(dev_rel, engine.EV_KEY, engine.BTN_RIGHT, 1)
-        watcher._handle_event(dev_rel, engine.EV_REL, engine.REL_WHEEL, 1)
-        watcher._handle_event(dev_rel, engine.EV_REL, engine.REL_WHEEL, -1)
-        watcher._handle_event(dev_rel, engine.EV_REL, engine.REL_WHEEL_HI_RES, 120)
-        self.assertEqual(triggered, ["left_down", "left_up", "right_down", "scroll_up", "scroll_down"])
-
-        triggered.clear()
-        dev_hires = {"has_rel_wheel": False, "hi_res_accum": 0, "hi_res_h_accum": 0}
-        watcher._handle_event(dev_hires, engine.EV_REL, engine.REL_WHEEL_HI_RES, 60)
-        watcher._handle_event(dev_hires, engine.EV_REL, engine.REL_WHEEL_HI_RES, 60)
-        watcher._handle_event(dev_hires, engine.EV_REL, engine.REL_WHEEL_HI_RES, -120)
-        self.assertEqual(triggered, ["scroll_up", "scroll_down"])
-
-    def test_touchpad_two_finger_scroll_and_taps(self):
-        triggered = []
-
-        class StubMixer:
-            def trigger(self, name, preview=False):
-                triggered.append(name)
-
-        watcher = engine.EvdevWatcher(StubMixer(), lambda _: None)
-        tp = {
-            "is_touchpad": True,
-            "has_rel_wheel": False,
-            "hi_res_accum": 0,
-            "hi_res_h_accum": 0,
-            "tp_scroll_step": 40,
-            "tp_tap_max_move": 30,
-            "tp_touching": False,
-            "tp_double": False,
-            "tp_triple": False,
-            "tp_had_double": False,
-            "tp_had_triple": False,
-            "tp_had_click": False,
-            "tp_touch_time": 0.0,
-            "tp_start_x": None,
-            "tp_start_y": None,
-            "tp_last_x": None,
-            "tp_last_y": None,
-            "tp_max_dist": 0,
-            "tp_scroll_accum": 0,
-        }
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 1, now=1.0)
-        watcher._handle_event(tp, engine.EV_ABS, engine.ABS_X, 500, now=1.01)
-        watcher._handle_event(tp, engine.EV_ABS, engine.ABS_Y, 500, now=1.01)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 0, now=1.08)
-
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 1, now=2.0)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOOL_DOUBLETAP, 1, now=2.01)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOOL_DOUBLETAP, 0, now=2.06)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 0, now=2.07)
-
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 1, now=3.0)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOOL_DOUBLETAP, 1, now=3.01)
-        watcher._handle_event(tp, engine.EV_ABS, engine.ABS_Y, 400, now=3.02)
-        watcher._handle_event(tp, engine.EV_ABS, engine.ABS_Y, 350, now=3.05)
-        watcher._handle_event(tp, engine.EV_ABS, engine.ABS_Y, 400, now=3.09)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOOL_DOUBLETAP, 0, now=3.35)
-        watcher._handle_event(tp, engine.EV_KEY, engine.BTN_TOUCH, 0, now=3.36)
-
-        self.assertEqual(triggered, ["left_down", "right_down", "scroll_up", "scroll_down"])
-
-    def test_pointer_motion_does_not_trigger_audio(self):
-        triggered = []
-
-        class StubMixer:
-            def trigger(self, name, preview=False):
-                triggered.append(name)
-
-        watcher = engine.EvdevWatcher(StubMixer(), lambda _: None)
-        dev = {"has_rel_wheel": True, "hi_res_accum": 0, "hi_res_h_accum": 0}
-        watcher._handle_event(dev, engine.EV_REL, 0, 15)
-        watcher._handle_event(dev, engine.EV_REL, 1, -20)
-        self.assertEqual(triggered, [])
-        watcher.ignored_paths.add("/dev/input/event0")
-        watcher.request_rescan()
-        self.assertEqual(len(watcher.ignored_paths), 0)
-
-    def _write_wav(self, path, rate, frames, channels=1):
-        with wave.open(path, "wb") as w:
-            w.setnchannels(channels)
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            w.writeframes(b"\x00\x00" * frames * channels)
 
     def test_decode_limits_reject_oversized_long_and_excess_bank_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -243,12 +155,69 @@ class EngineTests(unittest.TestCase):
             finally:
                 timer.cancel()
 
+    def test_list_soundpacks_bounds_scan_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as bundled, tempfile.TemporaryDirectory() as user_root, tempfile.TemporaryDirectory() as outer:
+            b_pack = os.path.join(bundled, "alpha")
+            os.makedirs(b_pack)
+            with open(os.path.join(b_pack, "config.json"), "w", encoding="utf-8") as fp:
+                fp.write("{}")
+
+            outside_cfg = os.path.join(outer, "config.json")
+            with open(outside_cfg, "w", encoding="utf-8") as fp:
+                fp.write("{}")
+            link_pack = os.path.join(user_root, "linked")
+            os.makedirs(link_pack)
+            os.symlink(outside_cfg, os.path.join(link_pack, "config.json"))
+
+            for idx in range(20):
+                p = os.path.join(user_root, f"pack-{idx:02d}")
+                os.makedirs(p)
+                with open(os.path.join(p, "config.json"), "w", encoding="utf-8") as fp:
+                    fp.write("{}")
+
+            found = engine.list_soundpacks(bundled, user_root, max_packs=5, max_scan_entries=10)
+            self.assertLessEqual(len(found), 5)
+            self.assertTrue(any(p.endswith("/alpha/config.json") for p in found))
+            self.assertFalse(any(p.endswith("/linked/config.json") for p in found))
+
+    def test_relay_client_receives_pointer_events_and_device_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            events = []
+            triggered = []
+
+            class StubMixer:
+                def trigger(self, name, preview=False):
+                    triggered.append((name, preview))
+
+            client = engine.RelayClient(StubMixer(), events.append, socket_path=sock_path)
+            client.start()
+            try:
+                srv.settimeout(2.0)
+                conn, _ = srv.accept()
+                with conn:
+                    conn.sendall(b'{"evt":"devices","count":1,"names":["Mouse"],"permissionDenied":false}\n')
+                    conn.sendall(b'{"evt":"pointer","name":"left_down"}\n')
+                    conn.sendall(b'{"evt":"pointer","name":"bogus_event"}\n')
+                    deadline = time.monotonic() + 2.0
+                    while (not triggered or not events) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                self.assertEqual(triggered, [("left_down", False)])
+                self.assertTrue(any(e.get("evt") == "devices" and e.get("count") == 1 for e in events))
+            finally:
+                client.stop()
+                client.thread.join(1.0)
+                srv.close()
+
     def test_pause_stays_responsive_during_slow_soundpack_load(self):
         events = []
         lib = FakePulse()
         mixer = engine.Mixer(lib, events.append)
         mixer.stream = engine.Stream(lib, engine.DEFAULT_RATE)
-        watcher = engine.EvdevWatcher(mixer, events.append)
+        relay = engine.RelayClient(mixer, events.append, socket_path="/nonexistent/omamouse.sock")
 
         load_started = threading.Event()
         release_load = threading.Event()
@@ -274,7 +243,7 @@ class EngineTests(unittest.TestCase):
 
         serve_thread = threading.Thread(
             target=engine.serve,
-            args=(line_iter(), mixer, watcher, events.append, loader),
+            args=(line_iter(), mixer, relay, events.append, loader),
             daemon=True,
         )
         serve_thread.start()

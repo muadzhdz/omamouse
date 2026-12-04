@@ -7,7 +7,7 @@
   "button.preview": "Önizleme",
   "tooltip.on": "OmaMouse açık",
   "tooltip.off": "OmaMouse kapalı",
-  "error.permission": "İşaretçi okuma kuralı gerekli",
+  "error.permission": "İşaretçi aktarım kurulumu gerekli",
   "error.connecting": "Bağlanıyor…",
   "error.starting": "Başlatılıyor…",
   "error.nopacks": "Ses paketi yok",

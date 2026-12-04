@@ -7,7 +7,7 @@
   "button.preview": "試聽",
   "tooltip.on": "OmaMouse 已開啟",
   "tooltip.off": "OmaMouse 已關閉",
-  "error.permission": "需要指標唯讀規則",
+  "error.permission": "需要設定指標中繼服務",
   "error.connecting": "連線中…",
   "error.starting": "啟動中…",
   "error.nopacks": "找不到音效包",

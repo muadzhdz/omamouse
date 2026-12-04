@@ -7,7 +7,7 @@
   "button.preview": "Esikatselu",
   "tooltip.on": "OmaMouse päällä",
   "tooltip.off": "OmaMouse pois",
-  "error.permission": "Vaatii osoittimen lukusäännön",
+  "error.permission": "Vaatii osoitinpalvelun käyttöönoton",
   "error.connecting": "Yhdistetään…",
   "error.starting": "Käynnistetään…",
   "error.nopacks": "Ei äänipaketteja",

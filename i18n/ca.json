@@ -7,7 +7,7 @@
   "button.preview": "Previsualitza",
   "tooltip.on": "OmaMouse activat",
   "tooltip.off": "OmaMouse desactivat",
-  "error.permission": "Cal una regla de lectura del punter",
+  "error.permission": "Cal configurar el relé del punter",
   "error.connecting": "Connectant…",
   "error.starting": "Iniciant…",
   "error.nopacks": "Sense paquets de so",

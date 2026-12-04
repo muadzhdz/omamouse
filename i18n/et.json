@@ -7,7 +7,7 @@
   "button.preview": "Eelvaade",
   "tooltip.on": "OmaMouse sees",
   "tooltip.off": "OmaMouse väljas",
-  "error.permission": "Vajab kursori lugemisreeglit",
+  "error.permission": "Vajab kursori teenuse seadistust",
   "error.connecting": "Ühendamine…",
   "error.starting": "Käivitamine…",
   "error.nopacks": "Helipakette pole",

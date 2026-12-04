@@ -7,7 +7,7 @@
   "button.preview": "Subukan",
   "tooltip.on": "Bukas ang OmaMouse",
   "tooltip.off": "Sarado ang OmaMouse",
-  "error.permission": "Kailangan ng read-only rule sa pointer",
+  "error.permission": "Kailangan i-setup ang pointer relay",
   "error.connecting": "Kumokonekta…",
   "error.starting": "Nagsisimula…",
   "error.nopacks": "Walang soundpack",

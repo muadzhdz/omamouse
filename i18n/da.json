@@ -7,7 +7,7 @@
   "button.preview": "Forhåndsvisning",
   "tooltip.on": "OmaMouse til",
   "tooltip.off": "OmaMouse fra",
-  "error.permission": "Kræver læseregel for markør",
+  "error.permission": "Kræver opsætning af markørrelæ",
   "error.connecting": "Forbinder…",
   "error.starting": "Starter…",
   "error.nopacks": "Ingen lydpakker",

@@ -296,7 +296,7 @@ Item {
 
   Process {
     id: findProc
-    command: ["find", root.bundledRoot, root.userRoot, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "-name", "config.json"]
+    command: ["timeout", "2", "python3", "-I", "-u", root.pluginDir + "/engine.py", "--list-packs", root.bundledRoot, root.userRoot]
 
     stdout: StdioCollector {
       waitForEnd: true
@@ -307,7 +307,7 @@ Item {
 
   Process {
     id: engineProc
-    command: ["python3", "-u", root.pluginDir + "/engine.py"]
+    command: ["python3", "-I", "-u", root.pluginDir + "/engine.py"]
     running: root.engineWanted
     stdinEnabled: true
 

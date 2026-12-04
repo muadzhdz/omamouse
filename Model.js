@@ -96,10 +96,13 @@ function packMeta(slug) {
 }
 
 var MAX_PACKS = 128
-var MAX_PACK_LINES = 4096
+var MAX_PACK_LINES = 256
+var MAX_PACK_OUTPUT_BYTES = 32768
 
 function parsePacks(findOutput) {
-  var lines = String(findOutput || "").split(/\r?\n/)
+  var raw = String(findOutput || "")
+  if (raw.length > MAX_PACK_OUTPUT_BYTES) raw = raw.slice(0, MAX_PACK_OUTPUT_BYTES)
+  var lines = raw.split(/\r?\n/)
   var limit = Math.min(lines.length, MAX_PACK_LINES)
   var bySlug = {}
   for (var i = 0; i < limit; i++) {
@@ -208,6 +211,7 @@ if (typeof module !== "undefined") {
     DEFAULTS: DEFAULTS,
     PACK_LABELS: PACK_LABELS,
     MAX_PACKS: MAX_PACKS,
+    MAX_PACK_OUTPUT_BYTES: MAX_PACK_OUTPUT_BYTES,
     MAX_CONFIG_BYTES: MAX_CONFIG_BYTES,
     MAX_CONFIG_KEYS: MAX_CONFIG_KEYS,
     MAX_TAKES_PER_EVENT: MAX_TAKES_PER_EVENT,
