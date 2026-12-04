@@ -1,6 +1,7 @@
 import array
 import collections
 import ctypes
+import errno
 import json
 import os
 import random
@@ -190,17 +191,74 @@ def detect_standalone_format(path, header):
     raise DecodeError("unsupported audio format")
 
 
-def resolve_safe_path(directory, filename):
+def _validate_and_prepare_audio_fd(fd, name, max_file_bytes=MAX_FILE_BYTES):
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise DecodeError("unreadable")
+    if st.st_size > max_file_bytes:
+        raise DecodeError("file too large")
+    os.set_blocking(fd, True)
+    header = os.pread(fd, 12, 0)
+    return detect_standalone_format(name, header)
+
+
+def _open_confined_audio_fd(dir_fd, filename, max_file_bytes=MAX_FILE_BYTES):
     if not safe_file(filename):
         raise DecodeError("invalid path")
-    real_dir = os.path.realpath(directory)
-    real_path = os.path.realpath(os.path.join(real_dir, filename))
+    parts = filename.split("/")
+    if len(parts) > 16 or any(p in ("", ".", "..") for p in parts):
+        raise DecodeError("invalid path")
+    cur_fd = dir_fd
+    owned_cur = False
     try:
-        if os.path.commonpath([real_dir, real_path]) != real_dir or real_path == real_dir:
-            raise DecodeError("path escapes soundpack")
-    except ValueError:
-        raise DecodeError("path escapes soundpack")
-    return real_path
+        for segment in parts[:-1]:
+            try:
+                next_fd = os.open(
+                    segment,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                    dir_fd=cur_fd,
+                )
+            except FileNotFoundError:
+                raise DecodeError("no such file")
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise DecodeError("path escapes soundpack")
+                raise DecodeError("unreadable")
+            if owned_cur:
+                try:
+                    os.close(cur_fd)
+                except OSError:
+                    pass
+            cur_fd = next_fd
+            owned_cur = True
+        leaf = parts[-1]
+        try:
+            fd = os.open(
+                leaf,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                dir_fd=cur_fd,
+            )
+        except FileNotFoundError:
+            raise DecodeError("no such file")
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise DecodeError("path escapes soundpack")
+            raise DecodeError("unreadable")
+    finally:
+        if owned_cur:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+    try:
+        fmt = _validate_and_prepare_audio_fd(fd, leaf, max_file_bytes=max_file_bytes)
+        return fd, fmt
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def list_soundpacks(bundled_root, user_root, max_packs=MAX_PACKS, max_scan_entries=MAX_SCAN_ENTRIES):
@@ -276,19 +334,15 @@ def decode_wav(source, rate, max_duration_s=MAX_TAKE_DURATION_S):
 
 def _open_regular_audio_fd(path, max_file_bytes=MAX_FILE_BYTES):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except FileNotFoundError:
         raise DecodeError("no such file")
-    except OSError:
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise DecodeError("path escapes soundpack")
         raise DecodeError("unreadable")
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise DecodeError("unreadable")
-        if st.st_size > max_file_bytes:
-            raise DecodeError("file too large")
-        header = os.pread(fd, 12, 0)
-        fmt = detect_standalone_format(path, header)
+        fmt = _validate_and_prepare_audio_fd(fd, path, max_file_bytes=max_file_bytes)
         return fd, fmt
     except Exception:
         try:
@@ -436,6 +490,39 @@ def decode_ffmpeg(
     return samples
 
 
+def decode_file_fd(
+    fd,
+    fmt,
+    path,
+    rate,
+    max_duration_s=MAX_TAKE_DURATION_S,
+    timeout_s=DECODE_TIMEOUT_S,
+    cancel_event=None,
+    deadline=None,
+):
+    if cancel_event is not None and cancel_event.is_set():
+        raise DecodeError("cancelled")
+    samples = None
+    if fmt == "wav":
+        os.lseek(fd, 0, os.SEEK_SET)
+        with os.fdopen(os.dup(fd), "rb") as wav_fp:
+            samples = decode_wav(wav_fp, rate, max_duration_s=max_duration_s)
+    if samples is None:
+        samples = decode_ffmpeg(
+            path,
+            rate,
+            max_duration_s=max_duration_s,
+            timeout_s=timeout_s,
+            cancel_event=cancel_event,
+            deadline=deadline,
+            input_format=fmt,
+            input_fd=fd,
+        )
+    if len(samples) == 0:
+        raise DecodeError("empty")
+    return samples
+
+
 def decode_file(
     path,
     rate,
@@ -449,30 +536,21 @@ def decode_file(
         raise DecodeError("cancelled")
     fd, fmt = _open_regular_audio_fd(path, max_file_bytes=max_file_bytes)
     try:
-        samples = None
-        if fmt == "wav":
-            os.lseek(fd, 0, os.SEEK_SET)
-            with os.fdopen(os.dup(fd), "rb") as wav_fp:
-                samples = decode_wav(wav_fp, rate, max_duration_s=max_duration_s)
-        if samples is None:
-            samples = decode_ffmpeg(
-                path,
-                rate,
-                max_duration_s=max_duration_s,
-                timeout_s=timeout_s,
-                cancel_event=cancel_event,
-                deadline=deadline,
-                input_format=fmt,
-                input_fd=fd,
-            )
+        return decode_file_fd(
+            fd,
+            fmt,
+            path,
+            rate,
+            max_duration_s=max_duration_s,
+            timeout_s=timeout_s,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
     finally:
         try:
             os.close(fd)
         except OSError:
             pass
-    if len(samples) == 0:
-        raise DecodeError("empty")
-    return samples
 
 
 def decode_sound_bank(
@@ -493,56 +571,73 @@ def decode_sound_bank(
     total_bytes = 0
     unique_files = 0
     deadline = time.monotonic() + bank_timeout_s
-    for event_name, files in sound_map.items():
-        if cancel_event is not None and cancel_event.is_set():
-            return {}, []
-        if not isinstance(event_name, str) or not isinstance(files, list):
-            continue
-        takes = []
-        for filename in files:
+    try:
+        pack_dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return {}, ["%s: unreadable" % str(directory)]
+    try:
+        for event_name, files in sound_map.items():
             if cancel_event is not None and cancel_event.is_set():
                 return {}, []
-            if not safe_file(filename):
-                failed.append("%s: invalid path" % str(filename))
+            if not isinstance(event_name, str) or not isinstance(files, list):
                 continue
-            if filename not in cache:
-                if unique_files >= max_bank_files:
-                    cache[filename] = None
-                    failed.append("%s: too many files" % filename)
+            takes = []
+            for filename in files:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {}, []
+                if not safe_file(filename):
+                    failed.append("%s: invalid path" % str(filename))
                     continue
-                if time.monotonic() >= deadline:
-                    cache[filename] = None
-                    failed.append("%s: bank decode timed out" % filename)
-                    continue
-                unique_files += 1
-                try:
-                    resolved = resolve_safe_path(directory, filename)
-                    samples = decode_file(
-                        resolved,
-                        rate,
-                        max_file_bytes=max_file_bytes,
-                        max_duration_s=max_duration_s,
-                        timeout_s=file_timeout_s,
-                        cancel_event=cancel_event,
-                        deadline=deadline,
-                    )
-                except DecodeError as exc:
-                    if cancel_event is not None and cancel_event.is_set():
-                        return {}, []
-                    cache[filename] = None
-                    failed.append("%s: %s" % (filename, exc))
-                else:
-                    pcm_bytes = len(samples) * 2
-                    if total_bytes + pcm_bytes > max_bank_bytes:
+                if filename not in cache:
+                    if unique_files >= max_bank_files:
                         cache[filename] = None
-                        failed.append("%s: bank memory limit exceeded" % filename)
+                        failed.append("%s: too many files" % filename)
+                        continue
+                    if time.monotonic() >= deadline:
+                        cache[filename] = None
+                        failed.append("%s: bank decode timed out" % filename)
+                        continue
+                    unique_files += 1
+                    try:
+                        fd, fmt = _open_confined_audio_fd(pack_dir_fd, filename, max_file_bytes=max_file_bytes)
+                        try:
+                            samples = decode_file_fd(
+                                fd,
+                                fmt,
+                                filename,
+                                rate,
+                                max_duration_s=max_duration_s,
+                                timeout_s=file_timeout_s,
+                                cancel_event=cancel_event,
+                                deadline=deadline,
+                            )
+                        finally:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                    except DecodeError as exc:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return {}, []
+                        cache[filename] = None
+                        failed.append("%s: %s" % (filename, exc))
                     else:
-                        total_bytes += pcm_bytes
-                        cache[filename] = samples
-            if cache[filename] is not None:
-                takes.append(cache[filename])
-        if takes:
-            bank[event_name] = takes
+                        pcm_bytes = len(samples) * 2
+                        if total_bytes + pcm_bytes > max_bank_bytes:
+                            cache[filename] = None
+                            failed.append("%s: bank memory limit exceeded" % filename)
+                        else:
+                            total_bytes += pcm_bytes
+                            cache[filename] = samples
+                if cache[filename] is not None:
+                    takes.append(cache[filename])
+            if takes:
+                bank[event_name] = takes
+    finally:
+        try:
+            os.close(pack_dir_fd)
+        except OSError:
+            pass
     return bank, failed
 
 
