@@ -148,6 +148,9 @@ Item {
       requestFreshLockCheck("unknown")
     } else if (msg.evt === "relayConnected") {
       requestFreshLockCheck("fresh")
+    } else if (msg.evt === "shellLock") {
+      if (msg.locked === true) revokeLease(true)
+      else requestFreshLockCheck("unknown")
     } else if (msg.evt === "loaded") {
       audition.loaded(msg)
       if (msg.failed && msg.failed.length > 0)
@@ -422,7 +425,7 @@ Item {
 
   Process {
     id: lockProc
-    command: ["timeout", "1", "omarchy-hyprland-session-locked"]
+    command: ["timeout", "2", "python3", "-I", "-u", root.pluginDir + "/engine.py", "--check-lock"]
 
     onExited: function(exitCode) {
       var stale = root.lockProbeEpoch !== root.lockEpoch

@@ -324,6 +324,134 @@ class EngineTests(unittest.TestCase):
             serve_thread.join(1.0)
             loader.stop()
 
+    def test_parse_shell_lock_line_classifies_lock_and_unlock_transitions(self):
+        self.assertEqual(
+            engine.parse_shell_lock_line("2026-12-04 18:11:14.025 DEBUG qml: omarchy lock 2026-12-04T11:11:14.025Z lock-requested"),
+            "locked",
+        )
+        self.assertEqual(
+            engine.parse_shell_lock_line("2026-12-04 18:11:14.536 DEBUG qml: omarchy lock 2026-12-04T11:11:14.536Z session-locked=true"),
+            "locked",
+        )
+        self.assertEqual(
+            engine.parse_shell_lock_line("2026-12-04 18:11:14.585 DEBUG qml: omarchy lock 2026-12-04T11:11:14.585Z secure=true"),
+            "locked",
+        )
+        self.assertEqual(
+            engine.parse_shell_lock_line("2026-12-04 18:11:18.457 DEBUG qml: omarchy lock 2026-12-04T11:11:18.457Z unlocked"),
+            "unlocked",
+        )
+        self.assertEqual(
+            engine.parse_shell_lock_line("2026-12-04 18:11:18.456 DEBUG qml: omarchy lock 2026-12-04T11:11:18.456Z secure=false"),
+            "unlocked",
+        )
+        self.assertIsNone(
+            engine.parse_shell_lock_line("2026-12-04 18:11:18.456 DEBUG qml: omarchy lock 2026-12-04T11:11:18.456Z fingerprint-resume: streak=0")
+        )
+        self.assertIsNone(engine.parse_shell_lock_line("unrelated log line"))
+
+    def test_check_session_lock_requires_both_compositor_and_shell_unlocked(self):
+        def mk(rc, out=b""):
+            return subprocess.CompletedProcess(args=[], returncode=rc, stdout=out, stderr=b"")
+
+        self.assertEqual(engine.check_session_lock(run_fn=lambda cmd, **kw: mk(0)), 0)
+        self.assertEqual(engine.check_session_lock(run_fn=lambda cmd, **kw: mk(2)), 2)
+
+        def comp_open_shell_locked(cmd, **kw):
+            return mk(1) if cmd[0] == "omarchy-hyprland-session-locked" else mk(0, b"true\n")
+
+        self.assertEqual(engine.check_session_lock(run_fn=comp_open_shell_locked), 0)
+
+        def both_open(cmd, **kw):
+            return mk(1) if cmd[0] == "omarchy-hyprland-session-locked" else mk(0, b"false\n")
+
+        self.assertEqual(engine.check_session_lock(run_fn=both_open), 1)
+
+        def shell_err(cmd, **kw):
+            return mk(1) if cmd[0] == "omarchy-hyprland-session-locked" else mk(1, b"")
+
+        self.assertEqual(engine.check_session_lock(run_fn=shell_err), 2)
+
+    def test_shell_lock_watcher_revokes_relay_immediately_via_inotify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "log.log")
+            with open(log_path, "w", encoding="utf-8") as fp:
+                fp.write("2026-12-04 18:00:00.000 DEBUG qml: omarchy lock 2026-12-04T11:00:00.000Z unlocked\n")
+
+            sock_path = os.path.join(tmp, "events.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(2.0)
+
+            events = []
+            unlock_seen = threading.Event()
+            lock_seen = threading.Event()
+
+            class StubMixer:
+                def __init__(self):
+                    self.paused = False
+
+                def set_paused(self, val):
+                    self.paused = bool(val)
+
+                def trigger(self, name, preview=False):
+                    return True
+
+            mixer = StubMixer()
+            relay = engine.RelayClient(mixer, events.append, socket_path=sock_path)
+
+            def on_lock():
+                mixer.set_paused(True)
+                relay.set_paused(True)
+                events.append({"evt": "shellLock", "locked": True})
+                lock_seen.set()
+
+            def on_unlock():
+                events.append({"evt": "shellLock", "locked": False})
+                unlock_seen.set()
+
+            watcher = engine.ShellLockWatcher(lambda: log_path, on_lock, on_unlock)
+            relay.start()
+            watcher.start()
+            try:
+                conn, _ = srv.accept()
+                conn.settimeout(1.0)
+                deadline = time.monotonic() + 2.0
+                while relay.sock is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                relay.grant_lease()
+                self.assertEqual(json.loads(conn.recv(1024).decode("utf-8").strip()), {"cmd": "lease", "unlocked": True})
+
+                time.sleep(0.05)
+                with open(log_path, "a", encoding="utf-8") as fp:
+                    fp.write("2026-12-04 18:11:14.025 DEBUG qml: omarchy lock 2026-12-04T11:11:14.025Z lock-requested\n")
+                    fp.flush()
+
+                self.assertTrue(lock_seen.wait(1.0))
+                raw = b""
+                while True:
+                    chunk = conn.recv(1024)
+                    if not chunk:
+                        break
+                    raw += chunk
+                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke"})
+                self.assertTrue(mixer.paused)
+                self.assertTrue(relay.paused)
+                conn.close()
+
+                with open(log_path, "a", encoding="utf-8") as fp:
+                    fp.write("2026-12-04 18:11:18.457 DEBUG qml: omarchy lock 2026-12-04T11:11:18.457Z unlocked\n")
+                    fp.flush()
+                self.assertTrue(unlock_seen.wait(1.0))
+                self.assertTrue(mixer.paused)
+                self.assertTrue(relay.paused)
+            finally:
+                watcher.stop()
+                relay.stop()
+                relay.thread.join(1.0)
+                srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()
