@@ -269,7 +269,20 @@ class DecodeError(Exception):
 
 
 def safe_file(name):
-    return isinstance(name, str) and name != "" and not name.startswith("/") and ".." not in name
+    return isinstance(name, str) and name != "" and not name.startswith("/") and ".." not in name and "\x00" not in name
+
+
+def resolve_safe_path(directory, filename):
+    if not safe_file(filename):
+        raise DecodeError("invalid path")
+    real_dir = os.path.realpath(directory)
+    real_path = os.path.realpath(os.path.join(real_dir, filename))
+    try:
+        if os.path.commonpath([real_dir, real_path]) != real_dir or real_path == real_dir:
+            raise DecodeError("path escapes soundpack")
+    except ValueError:
+        raise DecodeError("path escapes soundpack")
+    return real_path
 
 
 def to_stereo(samples, channels):
@@ -472,8 +485,9 @@ def decode_sound_bank(
                     continue
                 unique_files += 1
                 try:
+                    resolved = resolve_safe_path(directory, filename)
                     samples = decode_file(
-                        os.path.join(directory, filename),
+                        resolved,
                         rate,
                         max_file_bytes=max_file_bytes,
                         max_duration_s=max_duration_s,

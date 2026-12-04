@@ -1,2 +1,2 @@
-ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/bin/setfacl --set=u::rw,g::rw,g:omamouse:r,o::- -- %N"
-ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/bin/setfacl --set=u::rw,g::rw,g:omamouse:r,o::- -- %N"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", TAG-="uaccess", RUN+="/usr/bin/setfacl --set=u::rw,g::rw,g:omamouse:r,o::- -- %N"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", TAG-="uaccess", RUN+="/usr/bin/setfacl --set=u::rw,g::rw,g:omamouse:r,o::- -- %N"

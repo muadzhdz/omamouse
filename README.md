@@ -30,7 +30,7 @@ Log out and back in once so your session picks up the new `omamouse` group membe
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
-If you previously installed the legacy `1.0.0` `uaccess` rule, remove it before triggering `udev` so the new rule's `setfacl --set=...` replaces the full ACL and clears any stale per-user `rw-` entry on already-connected pointer devices (replugging or rebooting also recreates device nodes cleanly):
+If you previously installed the legacy `1.0.0` `uaccess` rule, remove it and install the new read-only rule, then **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` recreates the device nodes and clears the sticky `uaccess` tag from `/run/udev/data/`:
 
 ```sh
 sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules
@@ -43,23 +43,26 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=input
 ```
 
-Verify effective permissions on every connected non-keyboard pointer node — each must show `group:omamouse:r--`, `other::---`, and **no** `user:<your-user>:rw-` entry:
+After replugging/rebooting, verify effective permissions and udev tags on every connected non-keyboard pointer node — each must show `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-` entry, and **no** `uaccess` in `TAGS`:
 
 ```sh
 for dev in /dev/input/event*; do
   props=$(udevadm info -q property "$dev" 2>/dev/null)
   case "$props" in
     *ID_INPUT_KEYBOARD=1*|*ID_INPUT_JOYSTICK=1*) continue ;;
-    *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*) getfacl -p "$dev" ;;
+    *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*)
+      printf '%s\n' "$props" | grep -E '^(DEVNAME|TAGS)='
+      getfacl -p "$dev"
+      ;;
   esac
 done
 ```
 
 ### Privilege Boundary & Privacy
 
-- `udev/70-omamouse-readonly.rules` enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, and replaces the device ACL with a strict read-only POSIX ACL (`u::rw,g::rw,g:omamouse:r,o::-`) via `setfacl --set=...` instead of read-write `uaccess`, so keyboard devices stay inaccessible, stale per-user `rw-` ACLs are cleared on trigger, and pointer devices cannot be written to.
-- `Service.qml` reads custom soundpack `config.json` files asynchronously with a 64 KiB byte cap (`head -c 65537`), and `Model.js` enforces strict size, event-key, and entry limits before passing sound maps to the engine so oversized configs cannot stall lock-screen pause handling on the shell thread.
-- `engine.py` opens pointer nodes `O_RDONLY`, enforces file size, duration, memory, and decode-time limits on custom soundpacks, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
+- `udev/70-omamouse-readonly.rules` enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, drops `uaccess` (`TAG-="uaccess"`), and replaces the device ACL with a strict read-only POSIX ACL (`u::rw,g::rw,g:omamouse:r,o::-`) via `setfacl --set=...`, so keyboard devices stay inaccessible and pointer devices cannot be written to.
+- `Service.qml` discovers only regular `config.json` files (`-type f`) and reads them asynchronously with a 2-second timeout and 64 KiB byte cap (`timeout 2 head -c 65537`), and `Model.js` enforces strict pack-count, config-size, event-key, and entry limits before passing sound maps to the engine so oversized or non-regular configs cannot stall lock-screen pause handling on the shell thread.
+- `engine.py` opens pointer nodes `O_RDONLY`, confines custom sound files to their soundpack directory via `realpath` containment, enforces file size, duration, memory, and decode-time limits, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
 - `engine.py` runs as a supervised child of `omarchy-shell` (no standalone daemon) and exits when the plugin is disabled or the shell closes.
 - No events, coordinates, or analytics are ever logged to disk or sent over the network.
 - While the Omarchy session is locked (`omarchy-hyprland-session-locked`), `engine.py` pauses playback automatically.

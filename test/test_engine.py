@@ -204,6 +204,22 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(len(bank2.get("left_down", [])), 1)
             self.assertTrue(any("too many files" in item for item in failed2))
 
+    def test_decode_sound_bank_rejects_symlinks_escaping_directory(self):
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as pack_dir:
+            outside_wav = os.path.join(outer, "secret.wav")
+            self._write_wav(outside_wav, engine.DEFAULT_RATE, 480)
+            link_path = os.path.join(pack_dir, "escape.wav")
+            os.symlink(outside_wav, link_path)
+            inside_wav = os.path.join(pack_dir, "ok.wav")
+            self._write_wav(inside_wav, engine.DEFAULT_RATE, 480)
+            bank, failed = engine.decode_sound_bank(
+                pack_dir,
+                {"left_down": ["escape.wav", "ok.wav"]},
+                engine.DEFAULT_RATE,
+            )
+            self.assertEqual(len(bank.get("left_down", [])), 1)
+            self.assertTrue(any("path escapes soundpack" in item for item in failed))
+
     def test_decode_ffmpeg_times_out_and_cancels_cleanly(self):
         real_popen = subprocess.Popen
 
