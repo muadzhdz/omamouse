@@ -95,10 +95,14 @@ function packMeta(slug) {
   }
 }
 
+var MAX_PACKS = 128
+var MAX_PACK_LINES = 4096
+
 function parsePacks(findOutput) {
   var lines = String(findOutput || "").split(/\r?\n/)
+  var limit = Math.min(lines.length, MAX_PACK_LINES)
   var bySlug = {}
-  for (var i = 0; i < lines.length; i++) {
+  for (var i = 0; i < limit; i++) {
     var line = lines[i].trim()
     if (!line) continue
     var dir = line.replace(/\/config\.json$/, "")
@@ -121,7 +125,7 @@ function parsePacks(findOutput) {
     if (ib >= 0) return 1
     return a.label < b.label ? -1 : a.label > b.label ? 1 : 0
   })
-  return list
+  return list.slice(0, MAX_PACKS)
 }
 
 var MAX_CONFIG_BYTES = 65536
@@ -203,6 +207,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     DEFAULTS: DEFAULTS,
     PACK_LABELS: PACK_LABELS,
+    MAX_PACKS: MAX_PACKS,
     MAX_CONFIG_BYTES: MAX_CONFIG_BYTES,
     MAX_CONFIG_KEYS: MAX_CONFIG_KEYS,
     MAX_TAKES_PER_EVENT: MAX_TAKES_PER_EVENT,

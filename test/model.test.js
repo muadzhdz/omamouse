@@ -26,6 +26,13 @@ test("parsePacks orders bundled mice cleanly and deduplicates user overrides", (
   assert.equal(packs[1].slug, "razer-orochi-v2")
   assert.equal(packs[2].slug, "my-custom-mouse")
   assert.equal(packs[2].label, "My Custom Mouse")
+
+  const manyLines = []
+  for (let i = 0; i < Model.MAX_PACKS + 25; i++) {
+    manyLines.push(`/user/soundpacks/pack-${String(i).padStart(3, "0")}/config.json`)
+  }
+  const capped = Model.parsePacks(manyLines.join("\n"))
+  assert.equal(capped.length, Model.MAX_PACKS)
 })
 
 test("normalizePackConfig rejects traversal paths and keeps valid entries", () => {

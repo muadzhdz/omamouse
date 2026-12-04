@@ -202,7 +202,7 @@ Item {
     }
     packConfigPending = false
     packConfigDir = pack.dir
-    packConfigProc.command = ["head", "-c", String(Model.MAX_CONFIG_BYTES + 1), "--", pack.dir + "/config.json"]
+    packConfigProc.command = ["timeout", "2", "head", "-c", String(Model.MAX_CONFIG_BYTES + 1), "--", pack.dir + "/config.json"]
     packConfigProc.running = true
   }
 
@@ -296,7 +296,7 @@ Item {
 
   Process {
     id: findProc
-    command: ["find", root.bundledRoot, root.userRoot, "-mindepth", "2", "-maxdepth", "2", "-name", "config.json"]
+    command: ["find", root.bundledRoot, root.userRoot, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "-name", "config.json"]
 
     stdout: StdioCollector {
       waitForEnd: true
