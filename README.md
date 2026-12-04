@@ -22,24 +22,26 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
   sudo install -d -m 755 /var/lib/omamouse
   if ! getent group omamouse >/dev/null; then
     sudo groupadd -r omamouse
-    printf 'group\n' | sudo tee -a /var/lib/omamouse/managed-principals >/dev/null
+    om_gid=$(getent group omamouse | cut -d: -f3)
+    printf 'group=%s\n' "$om_gid" | sudo tee -a /var/lib/omamouse/managed-principals >/dev/null
   else
-    gid=$(getent group omamouse | cut -d: -f3)
+    om_gid=$(getent group omamouse | cut -d: -f3)
     members=$(getent group omamouse | cut -d: -f4)
-    if [ "$gid" -ge 1000 ] || [ -n "$members" ]; then
-      echo "Refusing to reuse existing omamouse group (gid=$gid members=$members)." >&2
+    primary_others=$(getent passwd | awk -F: -v g="$om_gid" '$4==g && $1!="omamouse" {print $1}')
+    if [ "$om_gid" -ge 1000 ] || [ -n "$members" ] || [ -n "$primary_others" ]; then
+      echo "Refusing to reuse existing omamouse group (gid=$om_gid)." >&2
       exit 1
     fi
   fi
   if ! getent passwd omamouse >/dev/null; then
     sudo useradd -r -M -d /nonexistent -s /usr/bin/nologin -g omamouse -c "OmaMouse input relay" omamouse
-    printf 'user\n' | sudo tee -a /var/lib/omamouse/managed-principals >/dev/null
+    om_uid=$(getent passwd omamouse | cut -d: -f3)
+    printf 'user=%s\n' "$om_uid" | sudo tee -a /var/lib/omamouse/managed-principals >/dev/null
   else
     uid=$(getent passwd omamouse | cut -d: -f3)
     pgid=$(getent passwd omamouse | cut -d: -f4)
     gecos=$(getent passwd omamouse | cut -d: -f5)
     shell=$(getent passwd omamouse | cut -d: -f7)
-    om_gid=$(getent group omamouse | cut -d: -f3)
     if [ "$uid" -ge 1000 ] || [ "$pgid" != "$om_gid" ] || [ "$gecos" != "OmaMouse input relay" ] || [ "$shell" != "/usr/bin/nologin" ]; then
       echo "Refusing to reuse existing omamouse user; verify ownership before continuing." >&2
       exit 1
@@ -61,7 +63,7 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
 )
 ```
 
-Fresh installs take effect immediately without adding your user to any group or rebooting. Setup refuses to reuse an unrelated pre-existing `omamouse` user or group and records any principals it creates in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
+Fresh installs take effect immediately without adding your user to any group or rebooting. Setup verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
@@ -93,7 +95,7 @@ done
 ### Privilege Boundary & Privacy
 
 - Your desktop user account never has read or write access to `/dev/input/event*` and cannot write to pointer devices or call `EVIOCGRAB` from any session.
-- `udev/70-omamouse-readonly.rules` restricts matching to `seat0`, enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, and adds only `g:omamouse:r` via `setfacl -m g:omamouse:r -- %N` for the dedicated system service user `omamouse`, preserving all existing device ACL grants and tags so removal (`setfacl -x g:omamouse`) is cleanly reversible.
+- `udev/70-omamouse-readonly.rules` restricts matching to `seat0`, enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, and adds only `g:omamouse:r` via `setfacl -n -m g:omamouse:r -- %N` without recalculating the ACL mask, preserving all existing device ACL grants, masks, and effective permissions so removal (`setfacl -n -x g:omamouse`) is cleanly reversible.
 - `/usr/local/libexec/omamouse-input` is installed root-owned (`0755`) outside the user checkout and runs under `omamouse-input.service` as unprivileged `User=omamouse` with `python3 -I`, `DevicePolicy=closed`, `DeviceAllow=char-input r`, `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, and empty capability sets. It verifies each device's seat (`seat0` and active session `DEVICES`), opens pointers `O_RDONLY` without `EVIOCGRAB`, checks peer eligibility (`SO_PEERCRED` UID, active graphical session cgroup, `quickshell` parent, `omamouse` `engine.py` cmdline, and post-query re-verified `logind` lock state where any positive lock observation immediately revokes leases) before reserving any connection slot, requires a short-TTL (`1.0s`) session-bound unlock lease from the verified shell peer that is revoked immediately on stock `omarchy.lock` transitions (`inotify` on the parent `quickshell` instance log), `logind` D-Bus lock/sleep signals, Hyprland events, unknown lock state, disconnect, expiry, or session change and always requires a fresh combined compositor + shell lock check (`engine.py --check-lock`) before reauthorizing, and delivers only abstract click/scroll names over `/run/omamouse/events.sock`.
 - `Service.qml` discovers soundpacks through a bounded `engine.py --list-packs` helper (`max 128 packs / 512 scanned entries`), reads `config.json` asynchronously with `timeout 2 head -c 65537`, and `Model.js` enforces strict output-byte, pack-count, config-size, event-key, and entry limits before passing data to the engine.
 - `engine.py` never opens `/dev/input/*`, disconnects from `/run/omamouse/events.sock` while paused/locked, runs as a supervised child of `omarchy-shell` (`python3 -I`), confines custom sound files through pack-directory-anchored `openat` traversal (`O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`) with regular-file verification, standalone audio allowlisting (`.wav`/`.ogg`/`.opus`/`.flac`/`.mp3` with magic-byte validation, explicit `ffmpeg` demuxer `-f`, and `-protocol_whitelist pipe` over `pipe:0` so secondary file/network opens are denied), enforces file size, duration, memory, and decode-time limits, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
@@ -185,23 +187,31 @@ Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatica
 omarchy plugin remove io.github.muadzhdz.omamouse
 ```
 
-Optionally remove the pointer relay service, `udev` rule, OmaMouse ACL entry (preserving unrelated ACL grants), and only the `omamouse` principals recorded as created by setup:
+Optionally remove the pointer relay service, `udev` rule, OmaMouse ACL entry (preserving unrelated ACL grants and masks via `setfacl -n`), and only the `omamouse` principals whose exact UID/GID was recorded as created by setup:
 
 ```sh
 sudo systemctl disable --now omamouse-input.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/omamouse-input.service /usr/local/libexec/omamouse-input /etc/udev/rules.d/70-omamouse-readonly.rules /etc/udev/rules.d/70-omamouse-uaccess.rules
 sudo systemctl daemon-reload
-sudo setfacl -x g:omamouse /dev/input/event* 2>/dev/null || true
+sudo setfacl -n -x g:omamouse /dev/input/event* 2>/dev/null || true
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
 if [ -f /var/lib/omamouse/managed-principals ]; then
-  if grep -qx user /var/lib/omamouse/managed-principals && \
-     [ "$(getent passwd omamouse | cut -d: -f5)" = "OmaMouse input relay" ]; then
-    sudo userdel omamouse
+  managed_uid=$(awk -F= '$1=="user" {print $2; exit}' /var/lib/omamouse/managed-principals)
+  managed_gid=$(awk -F= '$1=="group" {print $2; exit}' /var/lib/omamouse/managed-principals)
+  if [ -n "$managed_uid" ] && getent passwd omamouse >/dev/null; then
+    cur_uid=$(getent passwd omamouse | cut -d: -f3)
+    cur_gecos=$(getent passwd omamouse | cut -d: -f5)
+    if [ "$cur_uid" = "$managed_uid" ] && [ "$cur_gecos" = "OmaMouse input relay" ]; then
+      sudo userdel omamouse
+    fi
   fi
-  if grep -qx group /var/lib/omamouse/managed-principals && \
-     [ -z "$(getent group omamouse | cut -d: -f4)" ] && \
-     ! getent passwd omamouse >/dev/null; then
-    sudo groupdel omamouse
+  if [ -n "$managed_gid" ] && getent group omamouse >/dev/null; then
+    cur_gid=$(getent group omamouse | cut -d: -f3)
+    cur_members=$(getent group omamouse | cut -d: -f4)
+    cur_primary=$(getent passwd | awk -F: -v g="$cur_gid" '$4==g {print $1}')
+    if [ "$cur_gid" = "$managed_gid" ] && [ -z "$cur_members" ] && [ -z "$cur_primary" ]; then
+      sudo groupdel omamouse
+    fi
   fi
   sudo rm -rf /var/lib/omamouse
 fi
