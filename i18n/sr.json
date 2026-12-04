@@ -7,7 +7,7 @@
   "button.preview": "Преглед",
   "tooltip.on": "OmaMouse укључен",
   "tooltip.off": "OmaMouse искључен",
-  "error.permission": "Потребно uaccess правило",
+  "error.permission": "Потребно правило читања показивача",
   "error.connecting": "Повезивање…",
   "error.starting": "Покретање…",
   "error.nopacks": "Нема звучних пакета",

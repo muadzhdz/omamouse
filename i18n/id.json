@@ -7,7 +7,7 @@
   "button.preview": "Pratinjau",
   "tooltip.on": "OmaMouse aktif",
   "tooltip.off": "OmaMouse mati",
-  "error.permission": "Butuh aturan uaccess pointer",
+  "error.permission": "Butuh aturan baca pointer",
   "error.connecting": "Menghubungkan…",
   "error.starting": "Memulai…",
   "error.nopacks": "Paket suara kosong",

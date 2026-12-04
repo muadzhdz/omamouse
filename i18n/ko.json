@@ -7,7 +7,7 @@
   "button.preview": "미리듣기",
   "tooltip.on": "OmaMouse 켜짐",
   "tooltip.off": "OmaMouse 꺼짐",
-  "error.permission": "uaccess 규칙 필요",
+  "error.permission": "포인터 읽기 규칙이 필요합니다",
   "error.connecting": "연결 중…",
   "error.starting": "시작 중…",
   "error.nopacks": "사운드팩 없음",

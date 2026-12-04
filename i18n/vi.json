@@ -7,7 +7,7 @@
   "button.preview": "Nghe thử",
   "tooltip.on": "OmaMouse bật",
   "tooltip.off": "OmaMouse tắt",
-  "error.permission": "Cần quy tắc uaccess",
+  "error.permission": "Cần quy tắc chỉ đọc con trỏ",
   "error.connecting": "Đang kết nối…",
   "error.starting": "Đang khởi động…",
   "error.nopacks": "Không có gói âm thanh",

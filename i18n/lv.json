@@ -7,7 +7,7 @@
   "button.preview": "Priekšskatījums",
   "tooltip.on": "OmaMouse ieslēgts",
   "tooltip.off": "OmaMouse izslēgts",
-  "error.permission": "Nepieciešama uaccess kārtula",
+  "error.permission": "Nepieciešams rādītāja lasīšanas noteikums",
   "error.connecting": "Savienojas…",
   "error.starting": "Startē…",
   "error.nopacks": "Nav skaņas paku",

@@ -7,7 +7,7 @@
   "button.preview": "Előnézet",
   "tooltip.on": "OmaMouse be",
   "tooltip.off": "OmaMouse ki",
-  "error.permission": "uaccess szabály szükséges",
+  "error.permission": "Mutató olvasási szabály szükséges",
   "error.connecting": "Csatlakozás…",
   "error.starting": "Indítás…",
   "error.nopacks": "Nincs hangcsomag",

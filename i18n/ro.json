@@ -7,7 +7,7 @@
   "button.preview": "Previzualizare",
   "tooltip.on": "OmaMouse pornit",
   "tooltip.off": "OmaMouse oprit",
-  "error.permission": "Necesită regulă uaccess",
+  "error.permission": "Necesită regulă de citire pointer",
   "error.connecting": "Conectare…",
   "error.starting": "Pornire…",
   "error.nopacks": "Niciun pachet audio",

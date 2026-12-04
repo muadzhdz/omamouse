@@ -7,7 +7,7 @@
   "button.preview": "پیش‌نمایش",
   "tooltip.on": "OmaMouse روشن",
   "tooltip.off": "OmaMouse خاموش",
-  "error.permission": "قانون uaccess لازم است",
+  "error.permission": "نیاز به قانون خواندن نشانگر دارد",
   "error.connecting": "در حال اتصال…",
   "error.starting": "در حال شروع…",
   "error.nopacks": "بسته صدایی یافت نشد",

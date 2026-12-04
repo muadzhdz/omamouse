@@ -7,7 +7,7 @@
   "button.preview": "Prévia",
   "tooltip.on": "OmaMouse ligado",
   "tooltip.off": "OmaMouse desligado",
-  "error.permission": "Requer regra uaccess",
+  "error.permission": "Requer regra de leitura do ponteiro",
   "error.connecting": "Conectando…",
   "error.starting": "Iniciando…",
   "error.nopacks": "Sem pacotes de som",

@@ -7,7 +7,7 @@
   "button.preview": "Vista previa",
   "tooltip.on": "OmaMouse activado",
   "tooltip.off": "OmaMouse desactivado",
-  "error.permission": "Requiere regla uaccess",
+  "error.permission": "Requiere regla de lectura del puntero",
   "error.connecting": "Conectando…",
   "error.starting": "Iniciando…",
   "error.nopacks": "Sin paquetes de sonido",

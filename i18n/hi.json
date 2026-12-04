@@ -7,7 +7,7 @@
   "button.preview": "पूर्वावलोकन",
   "tooltip.on": "OmaMouse चालू",
   "tooltip.off": "OmaMouse बंद",
-  "error.permission": "uaccess नियम आवश्यक है",
+  "error.permission": "पॉइंटर रीड-ओनली नियम आवश्यक है",
   "error.connecting": "कनेक्ट हो रहा है…",
   "error.starting": "शुरू हो रहा है…",
   "error.nopacks": "कोई साउंडपैक नहीं",

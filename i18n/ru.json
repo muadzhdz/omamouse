@@ -7,7 +7,7 @@
   "button.preview": "Прослушать",
   "tooltip.on": "OmaMouse вкл.",
   "tooltip.off": "OmaMouse выкл.",
-  "error.permission": "Нужно правило uaccess",
+  "error.permission": "Нужно правило чтения указателя",
   "error.connecting": "Подключение…",
   "error.starting": "Запуск…",
   "error.nopacks": "Нет звуковых наборов",
