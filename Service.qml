@@ -13,6 +13,8 @@ Item {
   property var packs: []
   property var sounds: ({})
   property string soundsDir: ""
+  property string packConfigDir: ""
+  property bool packConfigPending: false
 
   property bool engineWanted: false
   property bool engineReady: false
@@ -186,6 +188,24 @@ Item {
     audition.cancel()
   }
 
+  function loadPackConfig() {
+    if (!pack || !pack.dir) {
+      packConfigDir = ""
+      packConfigPending = false
+      soundsDir = ""
+      sounds = ({})
+      return
+    }
+    if (packConfigProc.running) {
+      packConfigPending = true
+      return
+    }
+    packConfigPending = false
+    packConfigDir = pack.dir
+    packConfigProc.command = ["head", "-c", String(Model.MAX_CONFIG_BYTES + 1), "--", pack.dir + "/config.json"]
+    packConfigProc.running = true
+  }
+
   function refreshPacks() {
     restartEngine()
     if (engineReady) send({ cmd: "rescan" })
@@ -214,6 +234,7 @@ Item {
       soundsDir = ""
       sounds = ({})
     }
+    loadPackConfig()
   }
 
   onClickVolumeChanged: {
@@ -228,6 +249,8 @@ Item {
 
   Component.onDestruction: {
     cancelPreview()
+    packConfigPending = false
+    packConfigProc.running = false
     engineProc.running = false
   }
 
@@ -246,27 +269,28 @@ Item {
     }
   }
 
-  FileView {
-    id: packConfig
-    path: root.pack ? root.pack.dir + "/config.json" : ""
-    watchChanges: true
-    printErrors: false
+  Process {
+    id: packConfigProc
 
-    onFileChanged: reload()
+    stdout: StdioCollector {
+      waitForEnd: true
 
-    onLoaded: {
-      if (!root.pack || path !== root.pack.dir + "/config.json") return
-      var parsed = Model.normalizePackConfig(text())
-      if (!parsed.ok) console.warn("omamouse: unreadable soundpack config:", path)
-      root.sounds = parsed.sounds
-      root.soundsDir = root.pack.dir
-      root.sendLoad()
+      onStreamFinished: {
+        var dir = root.packConfigDir
+        if (!root.pack || root.pack.dir !== dir) return
+        var parsed = Model.normalizePackConfig(text)
+        if (!parsed.ok) console.warn("omamouse: unreadable or oversized soundpack config:", dir + "/config.json")
+        root.sounds = parsed.sounds
+        root.soundsDir = dir
+        root.sendLoad()
+      }
     }
 
-    onPathChanged: {
-      root.soundsDir = ""
-      root.sounds = ({})
-      root.audition.select(root.pack ? root.pack.dir : "")
+    onExited: {
+      if (root.packConfigPending) {
+        root.packConfigPending = false
+        Qt.callLater(root.loadPackConfig)
+      }
     }
   }
 

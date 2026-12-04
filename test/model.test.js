@@ -33,12 +33,54 @@ test("normalizePackConfig rejects traversal paths and keeps valid entries", () =
     name: "Test Pack",
     sounds: {
       left_down: ["ok.wav", "../escape.wav", "/abs.wav"],
-      scroll_up: "tick.wav"
+      scroll_up: "tick.wav",
+      unknown_event: ["ignored.wav"]
     }
   }))
   assert.equal(parsed.ok, true)
   assert.deepEqual(parsed.sounds.left_down, ["ok.wav"])
   assert.deepEqual(parsed.sounds.scroll_up, ["tick.wav"])
+  assert.equal(parsed.sounds.unknown_event, undefined)
+})
+
+test("normalizePackConfig bounds config size, keys, and entry counts", () => {
+  const oversized = JSON.stringify({
+    name: "Huge",
+    sounds: { left_down: ["a.wav"] },
+    pad: "x".repeat(Model.MAX_CONFIG_BYTES + 16)
+  })
+  assert.equal(Model.normalizePackConfig(oversized).ok, false)
+
+  const tooManyKeys = { sounds: {} }
+  for (let i = 0; i <= Model.MAX_CONFIG_KEYS; i++) {
+    tooManyKeys.sounds["k" + i] = ["a.wav"]
+  }
+  assert.equal(Model.normalizePackConfig(JSON.stringify(tooManyKeys)).ok, false)
+
+  const manyTakes = []
+  for (let i = 0; i < Model.MAX_TAKES_PER_EVENT + 10; i++) {
+    manyTakes.push(`t${i}.wav`)
+  }
+  const capped = Model.normalizePackConfig(JSON.stringify({
+    sounds: {
+      left_down: manyTakes,
+      left_up: manyTakes,
+      right_down: manyTakes,
+      right_up: manyTakes,
+      scroll_up: manyTakes
+    }
+  }))
+  assert.equal(capped.ok, true)
+  assert.equal(capped.sounds.left_down.length, Model.MAX_TAKES_PER_EVENT)
+  const total = Object.values(capped.sounds).reduce((sum, arr) => sum + arr.length, 0)
+  assert.equal(total, Model.MAX_TOTAL_TAKES)
+
+  const packsRoot = path.join(__dirname, "..", "soundpacks")
+  for (const slug of fs.readdirSync(packsRoot)) {
+    const raw = fs.readFileSync(path.join(packsRoot, slug, "config.json"), "utf8")
+    const res = Model.normalizePackConfig(raw)
+    assert.equal(res.ok, true, `bundled pack ${slug} failed normalization`)
+  }
 })
 
 test("findEntry extracts plugin bar settings from shell.json", () => {
