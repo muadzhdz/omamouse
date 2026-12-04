@@ -212,19 +212,20 @@ class EngineTests(unittest.TestCase):
                 client.thread.join(1.0)
                 srv.close()
 
-    def test_relay_client_disconnects_while_paused_and_reconnects_on_resume(self):
+    def test_relay_client_disconnects_while_paused_and_reconnects_without_cached_lease(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "events.sock")
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(sock_path)
             srv.listen(4)
             srv.settimeout(2.0)
+            events = []
 
             class StubMixer:
                 def trigger(self, name, preview=False):
                     return True
 
-            client = engine.RelayClient(StubMixer(), lambda _: None, socket_path=sock_path)
+            client = engine.RelayClient(StubMixer(), events.append, socket_path=sock_path)
             client.start()
             try:
                 conn1, _ = srv.accept()
@@ -246,8 +247,21 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke"})
                 conn1.close()
 
+                events.clear()
                 client.set_paused(False)
                 conn2, _ = srv.accept()
+                conn2.settimeout(0.2)
+                deadline = time.monotonic() + 2.0
+                while not any(e.get("evt") == "relayConnected" for e in events) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(any(e.get("evt") == "relayConnected" for e in events))
+                with self.assertRaises(socket.timeout):
+                    conn2.recv(1024)
+
+                client.grant_lease()
+                conn2.settimeout(2.0)
+                fresh_lease = json.loads(conn2.recv(1024).decode("utf-8").strip())
+                self.assertEqual(fresh_lease, {"cmd": "lease", "unlocked": True})
                 conn2.close()
             finally:
                 client.stop()

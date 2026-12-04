@@ -482,6 +482,132 @@ class RelayTests(unittest.TestCase):
                 cli.close()
                 server.close()
 
+    def test_positive_lock_observation_never_overwritten_and_revokes_lease_immediately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            current_uid = os.getuid()
+            explicit_locked = [False]
+            loginctl_locked = [False]
+
+            def seat_fn(check_lock):
+                if explicit_locked[0]:
+                    return {
+                        "seat": "seat0",
+                        "session": "1",
+                        "uid": current_uid,
+                        "devices": frozenset(("13:73",)),
+                        "locked": True,
+                        "lock_verified": True,
+                    }
+                if not check_lock:
+                    return {
+                        "seat": "seat0",
+                        "session": "1",
+                        "uid": current_uid,
+                        "devices": frozenset(("13:73",)),
+                        "locked": True,
+                        "lock_verified": False,
+                    }
+                return {
+                    "seat": "seat0",
+                    "session": "1",
+                    "uid": current_uid,
+                    "devices": frozenset(("13:73",)),
+                    "locked": loginctl_locked[0],
+                    "lock_verified": True,
+                }
+
+            server = omamouse_input.RelayServer(
+                socket_path=sock_path,
+                seat_state_fn=seat_fn,
+                peer_auth_fn=lambda pid, uid, st: st is not None and st.get("lock_verified") and not st["locked"] and uid == st["uid"],
+                probe_fn=lambda p: (None, False),
+                glob_fn=lambda: [],
+            )
+            server.seat_monitor.refresh_once(force_lock=True)
+            server._sync_seat_state()
+            server.open_socket()
+            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            cli2 = None
+            try:
+                cli.connect(sock_path)
+                cli.settimeout(0.2)
+                server.accept_clients()
+                cli.recv(4096)
+                cli.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+
+                explicit_locked[0] = True
+                res = server.seat_monitor.refresh_once(force_lock=False)
+                self.assertTrue(res["locked"])
+                self.assertTrue(res["lock_verified"])
+                server.step(0.05)
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(cli.recv(4096), b"")
+
+                explicit_locked[0] = False
+                server.seat_monitor.refresh_once(force_lock=True)
+                server._sync_seat_state()
+
+                cli2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                cli2.connect(sock_path)
+                cli2.settimeout(0.15)
+                server.accept_clients()
+                cli2.recv(4096)
+                cli2.sendall(b'{"cmd":"lease","unlocked":true}\n')
+                server.step(0.05)
+
+                explicit_locked[0] = True
+                server.seat_monitor.refresh_once(force_lock=False)
+                explicit_locked[0] = False
+                server.seat_monitor.refresh_once(force_lock=True)
+
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                with self.assertRaises(socket.timeout):
+                    cli2.recv(4096)
+            finally:
+                cli.close()
+                if cli2 is not None:
+                    cli2.close()
+                server.close()
+
+        post_locked_phase = [0]
+
+        def post_lock_seat_fn(check_lock):
+            if check_lock:
+                post_locked_phase[0] = 1
+                return {
+                    "seat": "seat0",
+                    "session": "1",
+                    "uid": current_uid,
+                    "devices": frozenset(("13:73",)),
+                    "locked": False,
+                    "lock_verified": True,
+                }
+            if post_locked_phase[0] == 1:
+                return {
+                    "seat": "seat0",
+                    "session": "1",
+                    "uid": current_uid,
+                    "devices": frozenset(("13:73",)),
+                    "locked": True,
+                    "lock_verified": True,
+                }
+            return {
+                "seat": "seat0",
+                "session": "1",
+                "uid": current_uid,
+                "devices": frozenset(("13:73",)),
+                "locked": True,
+                "lock_verified": False,
+            }
+
+        monitor = omamouse_input.SeatMonitor(post_lock_seat_fn, poll_s=0.05, lock_poll_s=0.5)
+        result = monitor.refresh_once(force_lock=True)
+        self.assertTrue(result["locked"])
+        self.assertTrue(result["lock_verified"])
+        self.assertTrue(monitor.cached_locked)
+
 
 if __name__ == "__main__":
     unittest.main()

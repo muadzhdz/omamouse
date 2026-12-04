@@ -643,7 +643,6 @@ class RelayClient:
         self.lock = threading.Lock()
         self.stopping = False
         self.paused = False
-        self.last_unlock_at = 0.0
         self.force_rescan = threading.Event()
         self.last_report = None
         self.sock = None
@@ -664,13 +663,11 @@ class RelayClient:
         with self.lock:
             if self.paused or self.stopping:
                 return
-            self.last_unlock_at = time.monotonic()
             sock = self.sock
         self._send_control(sock, b'{"cmd":"lease","unlocked":true}\n')
 
     def revoke_lease(self):
         with self.lock:
-            self.last_unlock_at = 0.0
             sock = self.sock
         self._send_control(sock, b'{"cmd":"revoke"}\n')
 
@@ -678,8 +675,6 @@ class RelayClient:
         next_paused = bool(paused)
         with self.lock:
             self.paused = next_paused
-            if next_paused:
-                self.last_unlock_at = 0.0
             sock = self.sock
         if next_paused and sock is not None:
             self._send_control(sock, b'{"cmd":"revoke"}\n')
@@ -695,7 +690,6 @@ class RelayClient:
     def stop(self):
         with self.lock:
             self.stopping = True
-            self.last_unlock_at = 0.0
             sock = self.sock
         self.force_rescan.set()
         if sock is not None:
@@ -763,14 +757,9 @@ class RelayClient:
                 continue
             with self.lock:
                 self.sock = sock
-                send_initial_lease = (
-                    not self.paused
-                    and not self.stopping
-                    and self.last_unlock_at > 0.0
-                    and (time.monotonic() - self.last_unlock_at) <= 1.0
-                )
-            if send_initial_lease:
-                self._send_control(sock, b'{"cmd":"lease","unlocked":true}\n')
+                connected = not self.paused and not self.stopping
+            if connected:
+                self.emit({"evt": "relayConnected"})
             buf = bytearray()
             try:
                 while not self.stopping and not self.paused:

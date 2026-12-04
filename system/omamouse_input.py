@@ -23,7 +23,7 @@ PROC_ROOT = "/proc"
 RESCAN_S = 2.0
 SEAT_POLL_S = 0.05
 LOCK_POLL_S = 0.5
-LEASE_TTL_S = 1.5
+LEASE_TTL_S = 1.0
 MAX_CLIENT_LINE = 128
 MAX_CLIENTS = 4
 MAX_ACCEPTS_PER_STEP = 16
@@ -456,18 +456,42 @@ def handle_pointer_event(dev, ev_type, code, value, emit_name, now=None):
 
 
 class SeatMonitor:
-    def __init__(self, seat_state_fn, poll_s=0.25, lock_poll_s=LOCK_POLL_S):
+    def __init__(self, seat_state_fn, poll_s=0.25, lock_poll_s=LOCK_POLL_S, on_revoke=None):
         self.seat_state_fn = seat_state_fn
         self.poll_s = poll_s
         self.lock_poll_s = lock_poll_s
+        self.on_revoke = on_revoke
         self.lock = threading.Lock()
         self.state = None
+        self.revocation_epoch = 0
         self.last_lock_check = 0.0
         self.cached_locked = True
         self.cached_lock_session = ""
         self.cached_lock_verified = False
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="omamouse-seat", daemon=True)
+
+    def _publish(self, final_state, revoke=False):
+        notify = False
+        with self.lock:
+            prev = self.state
+            prev_session = prev.get("session") if prev else None
+            next_session = final_state.get("session") if final_state else None
+            prev_uid = prev.get("uid") if prev else None
+            next_uid = final_state.get("uid") if final_state else None
+            if (
+                revoke
+                or final_state is None
+                or not final_state.get("lock_verified")
+                or final_state.get("locked")
+                or next_session != prev_session
+                or next_uid != prev_uid
+            ):
+                self.revocation_epoch += 1
+                notify = True
+            self.state = final_state
+        if notify and self.on_revoke is not None:
+            self.on_revoke()
 
     def refresh_once(self, force_lock=False):
         now = time.monotonic()
@@ -476,11 +500,19 @@ class SeatMonitor:
             self.cached_locked = True
             self.cached_lock_session = ""
             self.cached_lock_verified = False
-            with self.lock:
-                self.state = None
+            self._publish(None, revoke=True)
             return None
 
         session_id = state.get("session", "")
+        if state.get("lock_verified") is True and state.get("locked") is True:
+            self.last_lock_check = now
+            self.cached_locked = True
+            self.cached_lock_session = session_id
+            self.cached_lock_verified = True
+            final_state = dict(state, locked=True, lock_verified=True)
+            self._publish(final_state, revoke=True)
+            return final_state
+
         is_new_session = session_id != self.cached_lock_session or not self.cached_lock_verified
         need_lock = force_lock or is_new_session or (now - self.last_lock_check >= self.lock_poll_s)
 
@@ -489,13 +521,23 @@ class SeatMonitor:
             self.cached_locked = True
             self.cached_lock_session = ""
             self.cached_lock_verified = False
-            with self.lock:
-                self.state = blocked
+            self._publish(blocked, revoke=True)
 
         if need_lock:
             checked = self.seat_state_fn(True)
             post = self.seat_state_fn(False)
             if (
+                post is not None
+                and post.get("lock_verified") is True
+                and post.get("locked") is True
+            ):
+                self.last_lock_check = time.monotonic()
+                self.cached_locked = True
+                self.cached_lock_session = post.get("session", "")
+                self.cached_lock_verified = True
+                final_state = dict(post, locked=True, lock_verified=True)
+                revoke = True
+            elif (
                 checked is not None
                 and post is not None
                 and checked.get("session", "") == session_id
@@ -509,25 +551,30 @@ class SeatMonitor:
                 self.cached_lock_session = session_id
                 self.cached_lock_verified = True
                 final_state = dict(post, locked=self.cached_locked, lock_verified=True)
+                revoke = self.cached_locked
             else:
                 self.cached_locked = True
                 self.cached_lock_session = ""
                 self.cached_lock_verified = False
                 final_state = None if post is None else dict(post, locked=True, lock_verified=False)
+                revoke = True
         else:
             final_state = dict(state, locked=self.cached_locked, lock_verified=True)
+            revoke = self.cached_locked
 
-        with self.lock:
-            self.state = final_state
+        self._publish(final_state, revoke=revoke)
         return final_state
+
+    def get_snapshot(self):
+        with self.lock:
+            return self.state, self.revocation_epoch
 
     def get_state(self):
         with self.lock:
             return self.state
 
     def set_state(self, state):
-        with self.lock:
-            self.state = state
+        self._publish(state)
 
     def start(self):
         self.refresh_once(force_lock=True)
@@ -565,7 +612,15 @@ class RelayServer:
                 lock_check_fn=self.lock_check_fn if check_lock else None,
             )
         )
-        self.seat_monitor = SeatMonitor(self.seat_state_fn, poll_s=SEAT_POLL_S, lock_poll_s=LOCK_POLL_S)
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        self.seat_monitor = SeatMonitor(
+            self.seat_state_fn,
+            poll_s=SEAT_POLL_S,
+            lock_poll_s=LOCK_POLL_S,
+            on_revoke=self._wake,
+        )
         self.peer_auth_fn = peer_auth_fn
         self.probe_fn = probe_fn or (lambda p: probe_evdev_device(p, seat=self.seat))
         self.glob_fn = glob_fn or (lambda: sorted(glob.glob("/dev/input/event*")))
@@ -575,7 +630,16 @@ class RelayServer:
         self.ignored_paths = set()
         self.permission_denied = False
         self.seat_state = None
+        self.seat_epoch = -1
         self.stopping = False
+
+    def _wake(self):
+        if self.wake_w < 0:
+            return
+        try:
+            os.write(self.wake_w, b"x")
+        except OSError:
+            pass
 
     def open_socket(self):
         parent = os.path.dirname(self.socket_path)
@@ -607,6 +671,14 @@ class RelayServer:
             except OSError:
                 pass
             self.server_sock = None
+        for attr in ("wake_r", "wake_w"):
+            fd = getattr(self, attr, -1)
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, -1)
         try:
             os.unlink(self.socket_path)
         except OSError:
@@ -653,17 +725,19 @@ class RelayServer:
             client["lease_until"] = 0.0
 
     def _sync_seat_state(self):
-        state = self.seat_monitor.get_state()
-        if state != self.seat_state:
+        state, epoch = self.seat_monitor.get_snapshot()
+        if epoch != self.seat_epoch or state != self.seat_state:
             prev_session = self.seat_state.get("session") if self.seat_state else None
             next_session = state.get("session") if state else None
             if (
-                state is None
+                epoch != self.seat_epoch
+                or state is None
                 or not state.get("lock_verified")
                 or state.get("locked")
                 or next_session != prev_session
             ):
                 self._revoke_all_leases()
+            self.seat_epoch = epoch
             self.seat_state = state
             self._evict_ineligible()
             self._broadcast_devices()
@@ -840,6 +914,8 @@ class RelayServer:
         event_size = INPUT_EVENT_STRUCT.size
         dev_fd_map = {dev["fd"]: dev for dev in self.devices.values()}
         watch_fds = [self.server_sock.fileno()] + list(self.clients.keys()) + list(dev_fd_map.keys())
+        if self.wake_r >= 0:
+            watch_fds.append(self.wake_r)
         try:
             readable, _, _ = select.select(watch_fds, [], [], timeout)
         except (OSError, ValueError):
@@ -849,7 +925,13 @@ class RelayServer:
         server_fd = self.server_sock.fileno()
         rescan_needed = False
         for fd in readable:
-            if fd == server_fd:
+            if fd == self.wake_r:
+                try:
+                    os.read(self.wake_r, 64)
+                except OSError:
+                    pass
+                self._sync_seat_state()
+            elif fd == server_fd:
                 self.accept_clients()
             elif fd in self.clients:
                 client = self.clients.get(fd)
