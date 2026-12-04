@@ -122,15 +122,28 @@ class EngineTests(unittest.TestCase):
             self._write_wav(outside_wav, engine.DEFAULT_RATE, 480)
             link_path = os.path.join(pack_dir, "escape.wav")
             os.symlink(outside_wav, link_path)
-            inside_wav = os.path.join(pack_dir, "ok.wav")
+            os.symlink(outer, os.path.join(pack_dir, "linked_dir"))
+            fifo_path = os.path.join(pack_dir, "stall.wav")
+            os.mkfifo(fifo_path)
+            sub_dir = os.path.join(pack_dir, "nested")
+            os.makedirs(sub_dir)
+            inside_wav = os.path.join(sub_dir, "ok.wav")
             self._write_wav(inside_wav, engine.DEFAULT_RATE, 480)
+
+            t0 = time.monotonic()
             bank, failed = engine.decode_sound_bank(
                 pack_dir,
-                {"left_down": ["escape.wav", "ok.wav"]},
+                {"left_down": ["escape.wav", "linked_dir/secret.wav", "stall.wav", "nested/ok.wav"]},
                 engine.DEFAULT_RATE,
             )
+            self.assertLess(time.monotonic() - t0, 1.0)
             self.assertEqual(len(bank.get("left_down", [])), 1)
-            self.assertTrue(any("path escapes soundpack" in item for item in failed))
+            self.assertTrue(any("escape.wav: path escapes soundpack" in item for item in failed))
+            self.assertTrue(any("linked_dir/secret.wav: path escapes soundpack" in item for item in failed))
+            self.assertTrue(any("stall.wav: unreadable" in item for item in failed))
+
+            with self.assertRaisesRegex(engine.DecodeError, "unreadable"):
+                engine.decode_file(fifo_path, engine.DEFAULT_RATE)
 
     def test_decode_ffmpeg_times_out_and_cancels_cleanly(self):
         real_popen = subprocess.Popen
