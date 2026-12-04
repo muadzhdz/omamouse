@@ -264,15 +264,22 @@ def read_active_seat(seats_dir=SEATS_DIR, sessions_dir=SESSIONS_DIR, seat=DEFAUL
     if sess_kv.get("UID") and sess_kv.get("UID") != str(uid):
         return None
     devices = frozenset(d for d in sess_kv.get("DEVICES", "").split() if d)
-    locked = sess_kv.get("LOCKED") == "1"
-    if not locked and lock_check_fn is not None:
+    if sess_kv.get("LOCKED") == "1":
+        locked = True
+        lock_verified = True
+    elif lock_check_fn is not None:
         locked = bool(lock_check_fn(session_id))
+        lock_verified = True
+    else:
+        locked = True
+        lock_verified = False
     return {
         "seat": seat,
         "session": session_id,
         "uid": uid,
         "devices": devices,
         "locked": locked,
+        "lock_verified": lock_verified,
     }
 
 
@@ -320,7 +327,7 @@ def _parse_proc_status(status_text):
 
 
 def verify_peer_process(pid, uid, seat_state, proc_root=PROC_ROOT):
-    if seat_state is None or seat_state.get("locked"):
+    if seat_state is None or not seat_state.get("lock_verified") or seat_state.get("locked"):
         return False
     if uid != seat_state.get("uid") or pid <= 0:
         return False
@@ -454,29 +461,58 @@ class SeatMonitor:
         self.lock = threading.Lock()
         self.state = None
         self.last_lock_check = 0.0
-        self.cached_locked = False
+        self.cached_locked = True
         self.cached_lock_session = ""
+        self.cached_lock_verified = False
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="omamouse-seat", daemon=True)
 
     def refresh_once(self, force_lock=False):
         now = time.monotonic()
-        need_lock = force_lock or (now - self.last_lock_check >= self.lock_poll_s)
-        state = self.seat_state_fn(need_lock)
-        if state is not None:
-            if need_lock:
-                self.last_lock_check = now
-                self.cached_locked = bool(state.get("locked"))
-                self.cached_lock_session = state.get("session", "")
-            elif state.get("session", "") == self.cached_lock_session and self.cached_locked:
-                state = dict(state)
-                state["locked"] = True
-        else:
-            self.cached_locked = False
+        state = self.seat_state_fn(False)
+        if state is None:
+            self.cached_locked = True
             self.cached_lock_session = ""
+            self.cached_lock_verified = False
+            with self.lock:
+                self.state = None
+            return None
+
+        session_id = state.get("session", "")
+        is_new_session = session_id != self.cached_lock_session or not self.cached_lock_verified
+        need_lock = force_lock or is_new_session or (now - self.last_lock_check >= self.lock_poll_s)
+
+        if is_new_session:
+            blocked = dict(state, locked=True, lock_verified=False)
+            self.cached_locked = True
+            self.cached_lock_session = ""
+            self.cached_lock_verified = False
+            with self.lock:
+                self.state = blocked
+
+        if need_lock:
+            checked = self.seat_state_fn(True)
+            if (
+                checked is not None
+                and checked.get("session", "") == session_id
+                and checked.get("lock_verified") is True
+            ):
+                self.last_lock_check = time.monotonic()
+                self.cached_locked = bool(checked.get("locked"))
+                self.cached_lock_session = session_id
+                self.cached_lock_verified = True
+                final_state = checked
+            else:
+                self.cached_locked = True
+                self.cached_lock_session = ""
+                self.cached_lock_verified = False
+                final_state = None if checked is None else dict(checked, locked=True, lock_verified=False)
+        else:
+            final_state = dict(state, locked=self.cached_locked, lock_verified=True)
+
         with self.lock:
-            self.state = state
-        return state
+            self.state = final_state
+        return final_state
 
     def get_state(self):
         with self.lock:
@@ -646,7 +682,7 @@ class RelayServer:
 
     def broadcast_pointer(self, name, dev_id=None):
         state = self._sync_seat_state()
-        if state is None or state.get("locked") or not self.clients:
+        if state is None or not state.get("lock_verified") or state.get("locked") or not self.clients:
             return
         allowed = state.get("devices")
         if dev_id is not None and allowed and dev_id not in allowed:
@@ -674,7 +710,7 @@ class RelayServer:
                 except OSError:
                     pass
                 continue
-            if state is None or state.get("locked") or uid != state.get("uid"):
+            if state is None or not state.get("lock_verified") or state.get("locked") or uid != state.get("uid"):
                 try:
                     conn.close()
                 except OSError:
