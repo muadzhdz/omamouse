@@ -212,6 +212,35 @@ class EngineTests(unittest.TestCase):
                 client.thread.join(1.0)
                 srv.close()
 
+    def test_relay_client_disconnects_while_paused_and_reconnects_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(4)
+            srv.settimeout(2.0)
+
+            class StubMixer:
+                def trigger(self, name, preview=False):
+                    return True
+
+            client = engine.RelayClient(StubMixer(), lambda _: None, socket_path=sock_path)
+            client.start()
+            try:
+                conn1, _ = srv.accept()
+                conn1.settimeout(2.0)
+                client.set_paused(True)
+                self.assertEqual(conn1.recv(1024), b"")
+                conn1.close()
+
+                client.set_paused(False)
+                conn2, _ = srv.accept()
+                conn2.close()
+            finally:
+                client.stop()
+                client.thread.join(1.0)
+                srv.close()
+
     def test_pause_stays_responsive_during_slow_soundpack_load(self):
         events = []
         lib = FakePulse()

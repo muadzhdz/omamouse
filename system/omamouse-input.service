@@ -33,7 +33,7 @@ AmbientCapabilities=
 SystemCallArchitectures=native
 DevicePolicy=closed
 DeviceAllow=char-input r
-ReadOnlyPaths=/dev/input /run/systemd/seats /run/systemd/sessions
+ReadOnlyPaths=/dev/input /run/systemd/seats /run/systemd/sessions /run/udev/data
 
 [Install]
 WantedBy=multi-user.target
