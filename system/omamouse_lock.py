@@ -29,7 +29,7 @@ POLL_S = 0.25
 PROBE_TIMEOUT_S = 0.5
 MAX_CLIENTS = 4
 MAX_MONITORS_BYTES = 262144
-MAX_PROC_BYTES = 65536
+MAX_PROC_BYTES = 131072
 MAX_SHELL_LOG_LINE = 8192
 
 PEERCRED_STRUCT = struct.Struct("3i")
@@ -251,8 +251,15 @@ def _read_small_regular(path, limit=4096):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
-        os.set_blocking(fd, True)
-        return os.read(fd, limit).decode("utf-8", "replace")
+        buf = bytearray()
+        while len(buf) <= limit:
+            chunk = os.read(fd, min(4096, limit + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > limit:
+            return None
+        return buf.decode("utf-8", "replace")
     except OSError:
         return None
     finally:
@@ -316,11 +323,13 @@ def _read_proc_bytes(pid, name, proc_root=PROC_ROOT, limit=MAX_PROC_BYTES):
             return None
         os.set_blocking(fd, True)
         buf = bytearray()
-        while len(buf) < limit:
-            chunk = os.read(fd, min(16384, limit - len(buf)))
+        while len(buf) <= limit:
+            chunk = os.read(fd, min(16384, limit + 1 - len(buf)))
             if not chunk:
                 break
             buf.extend(chunk)
+        if len(buf) > limit:
+            return None
         return bytes(buf)
     except OSError:
         return None
@@ -404,11 +413,13 @@ def _query_hyprland_socket(hypr_sock, controller_pid, uid, command_bytes, peer_c
             return None
         s.sendall(command_bytes)
         buf = bytearray()
-        while len(buf) < MAX_MONITORS_BYTES:
+        while len(buf) <= MAX_MONITORS_BYTES:
             chunk = s.recv(65536)
             if not chunk:
                 break
             buf.extend(chunk)
+        if len(buf) > MAX_MONITORS_BYTES:
+            return None
         return buf.decode("utf-8", "replace")
     except OSError:
         return None
@@ -726,6 +737,8 @@ class UserProbeWorker:
             except OSError:
                 self.pid = -1
         self.stop()
+        if self._unreaped:
+            return False
         if self.drop_privs:
             try:
                 gid = pwd.getpwuid(uid).pw_gid
@@ -912,24 +925,78 @@ def probe_as_user(uid, controller_pid):
     return _parse_probe_payload(bytes(buf))
 
 
-def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd):
+def _open_confined_log_fd(rt_dir, qs_pid, expected_uid=None):
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    qs_root = os.path.realpath(os.path.join(rt_dir, "quickshell"))
+    by_id_root = os.path.join(qs_root, "by-id")
+    by_pid_root = os.path.join(qs_root, "by-pid")
+    resolved_dir = os.path.realpath(os.path.join(by_pid_root, str(qs_pid)))
+    parent_dir = os.path.dirname(resolved_dir)
+    leaf_dir = os.path.basename(resolved_dir)
+    if not leaf_dir or leaf_dir in (".", "..") or "/" in leaf_dir:
+        return None
+    if parent_dir == by_id_root:
+        sub_root = "by-id"
+    elif parent_dir == by_pid_root and leaf_dir == str(qs_pid):
+        sub_root = "by-pid"
+    else:
+        return None
+
+    qs_fd = -1
+    sub_fd = -1
+    inst_fd = -1
+    log_fd = -1
+    try:
+        qs_fd = os.open(qs_root, dir_flags)
+        sub_fd = os.open(sub_root, dir_flags, dir_fd=qs_fd)
+        inst_fd = os.open(leaf_dir, dir_flags, dir_fd=sub_fd)
+        log_fd = os.open("log.log", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=inst_fd)
+        st = os.fstat(log_fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(log_fd)
+            log_fd = -1
+            return None
+        if expected_uid is not None and st.st_uid != expected_uid:
+            os.close(log_fd)
+            log_fd = -1
+            return None
+        path = os.path.join(resolved_dir, "log.log")
+        fd_out = log_fd
+        log_fd = -1
+        return fd_out, st.st_dev, st.st_ino, path
+    except OSError:
+        return None
+    finally:
+        for fd in (log_fd, inst_fd, sub_fd, qs_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd, runtime_dir=None, drop_privs=True):
     _close_inherited_fds((out_fd, stop_fd))
-    _drop_privileges(uid, gid)
-    rt = "/run/user/%d" % uid
-    qs_root = os.path.realpath(os.path.join(rt, "quickshell"))
-    candidate = os.path.join(rt, "quickshell", "by-pid", str(qs_pid), "log.log")
-    path = os.path.realpath(candidate)
-    if os.path.commonpath([qs_root, path]) != qs_root:
+    if drop_privs:
+        _drop_privileges(uid, gid)
+    try:
+        readable, _, _ = select.select([stop_fd], [], [], 0)
+        if stop_fd in readable:
+            return
+    except (OSError, ValueError):
         return
+    rt = runtime_dir or ("/run/user/%d" % uid)
+    opened = _open_confined_log_fd(rt, qs_pid, expected_uid=uid if drop_privs else None)
+    if opened is None:
+        return
+    fd, dev_id, ino, path = opened
     libc = ctypes.CDLL(None, use_errno=True)
     libc.inotify_init1.argtypes = [ctypes.c_int]
     libc.inotify_init1.restype = ctypes.c_int
     libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
     libc.inotify_add_watch.restype = ctypes.c_int
     mask = IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     try:
-        ino = os.fstat(fd).st_ino
         os.lseek(fd, 0, os.SEEK_END)
         ifd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
         if ifd >= 0:
@@ -950,15 +1017,18 @@ def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd):
                         os.read(ifd, 4096)
                     except OSError:
                         pass
-                cur_st = os.stat(path)
-                if cur_st.st_ino != ino:
+                cur_st = os.lstat(path)
+                if not stat.S_ISREG(cur_st.st_mode) or cur_st.st_dev != dev_id or cur_st.st_ino != ino:
                     return
                 pos = os.lseek(fd, 0, os.SEEK_CUR)
                 if cur_st.st_size < pos:
                     os.lseek(fd, 0, os.SEEK_SET)
                     buf.clear()
                 while True:
-                    chunk = os.read(fd, 65536)
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        break
                     if not chunk:
                         break
                     buf.extend(chunk)
@@ -982,7 +1052,9 @@ def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd):
 
 
 class UserLogWatcherProcess:
-    def __init__(self):
+    def __init__(self, drop_privs=True, runtime_dir=None):
+        self.drop_privs = drop_privs
+        self.runtime_dir = runtime_dir
         self.key = None
         self.pid = -1
         self.r_fd = -1
@@ -1011,19 +1083,30 @@ class UserLogWatcherProcess:
             except OSError:
                 self.pid = -1
         self.stop()
-        if target is None:
+        if target is None or self._unreaped:
             return
-        try:
-            gid = pwd.getpwuid(uid).pw_gid
-        except KeyError:
-            return
+        if self.drop_privs:
+            try:
+                gid = pwd.getpwuid(uid).pw_gid
+            except KeyError:
+                return
+        else:
+            gid = os.getgid()
         r_fd, w_fd = os.pipe()
         stop_r, stop_w = os.pipe()
         os.set_blocking(r_fd, False)
         pid = os.fork()
         if pid == 0:
             try:
-                _run_user_log_watcher(uid, gid, qs_pid, w_fd, stop_r)
+                _run_user_log_watcher(
+                    uid,
+                    gid,
+                    qs_pid,
+                    w_fd,
+                    stop_r,
+                    runtime_dir=self.runtime_dir,
+                    drop_privs=self.drop_privs,
+                )
             except Exception:
                 pass
             finally:

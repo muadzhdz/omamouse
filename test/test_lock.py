@@ -5,6 +5,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "system"))
@@ -538,6 +539,86 @@ class LockBrokerTests(unittest.TestCase):
         self.assertEqual(worker._unreaped, set())
         with self.assertRaises(ChildProcessError):
             os.waitpid(first_pid, os.WNOHANG)
+
+    def test_oversized_proc_metadata_rejected_as_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = os.path.join(tmp, "2900")
+            os.makedirs(pdir)
+            with open(os.path.join(pdir, "cmdline"), "wb") as fp:
+                fp.write(b"quickshell\x00-n\x00-p\x00/usr/share/omarchy/shell\x00" + b"A" * 9000 + b"\x00-c\x00/tmp/evil\x00")
+            with open(os.path.join(pdir, "environ"), "wb") as fp:
+                fp.write(b"WAYLAND_DISPLAY=wayland-1\x00" + b"PAD=" + b"B" * (omamouse_lock.MAX_PROC_BYTES + 16) + b"\x00LD_PRELOAD=/tmp/x.so\x00")
+            with open(os.path.join(pdir, "small"), "wb") as fp:
+                fp.write(b"ok")
+
+            self.assertIsNone(omamouse_lock._read_proc_bytes(2900, "cmdline", proc_root=tmp, limit=8192))
+            self.assertIsNone(omamouse_lock._read_proc_bytes(2900, "environ", proc_root=tmp))
+            self.assertEqual(omamouse_lock._read_proc_bytes(2900, "small", proc_root=tmp, limit=8), b"ok")
+
+            lock_file = os.path.join(tmp, "hyprland.lock")
+            with open(lock_file, "w", encoding="utf-8") as fp:
+                fp.write("2336\n" + "x" * 300)
+            self.assertIsNone(omamouse_lock._read_small_regular(lock_file, limit=256))
+
+    def test_log_watcher_rejects_fifo_nonblocking_and_never_replaces_unreaped_child(self):
+        with tempfile.TemporaryDirectory() as rt:
+            by_id = os.path.join(rt, "quickshell", "by-id", "inst1")
+            by_pid = os.path.join(rt, "quickshell", "by-pid")
+            os.makedirs(by_id)
+            os.makedirs(by_pid)
+            os.symlink(by_id, os.path.join(by_pid, "2900"))
+            fifo_path = os.path.join(by_id, "log.log")
+            os.mkfifo(fifo_path)
+
+            t0 = time.monotonic()
+            self.assertIsNone(omamouse_lock._open_confined_log_fd(rt, 2900))
+            self.assertLess(time.monotonic() - t0, 0.5)
+
+            watcher = omamouse_lock.UserLogWatcherProcess(drop_privs=False, runtime_dir=rt)
+            try:
+                watcher.ensure(os.getuid(), 2900)
+                first_pid = watcher.pid
+                self.assertGreater(first_pid, 1)
+                deadline = time.monotonic() + 1.0
+                exited = False
+                while time.monotonic() < deadline:
+                    try:
+                        if os.waitpid(first_pid, os.WNOHANG)[0] == first_pid:
+                            exited = True
+                            break
+                    except ChildProcessError:
+                        exited = True
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(exited)
+                watcher.pid = -1
+            finally:
+                watcher.stop()
+
+            os.unlink(fifo_path)
+            with open(fifo_path, "w", encoding="utf-8") as fp:
+                fp.write("init\n")
+            opened = omamouse_lock._open_confined_log_fd(rt, 2900)
+            self.assertIsNotNone(opened)
+            os.close(opened[0])
+
+            sleeper = os.fork()
+            if sleeper == 0:
+                time.sleep(5)
+                os._exit(0)
+            try:
+                watcher._unreaped.add(sleeper)
+                watcher.ensure(os.getuid(), 2900)
+                self.assertEqual(watcher.pid, -1)
+
+                worker = omamouse_lock.UserProbeWorker(drop_privs=False, probe_fn=lambda u, c: ("unlocked", 2900))
+                worker._unreaped.add(sleeper)
+                self.assertEqual(worker.probe(os.getuid(), 2336), ("unknown", None))
+                self.assertEqual(worker.pid, -1)
+            finally:
+                os.kill(sleeper, 9)
+                os.waitpid(sleeper, 0)
+                watcher._unreaped.clear()
 
 
 if __name__ == "__main__":
