@@ -620,6 +620,67 @@ class LockBrokerTests(unittest.TestCase):
                 os.waitpid(sleeper, 0)
                 watcher._unreaped.clear()
 
+    def test_log_watcher_stops_cleanly_during_continuous_log_growth_and_allows_replacement(self):
+        with tempfile.TemporaryDirectory() as rt:
+            by_id = os.path.join(rt, "quickshell", "by-id", "inst1")
+            by_id2 = os.path.join(rt, "quickshell", "by-id", "inst2")
+            by_pid = os.path.join(rt, "quickshell", "by-pid")
+            os.makedirs(by_id)
+            os.makedirs(by_id2)
+            os.makedirs(by_pid)
+            os.symlink(by_id, os.path.join(by_pid, "2900"))
+            os.symlink(by_id2, os.path.join(by_pid, "2901"))
+            log1 = os.path.join(by_id, "log.log")
+            log2 = os.path.join(by_id2, "log.log")
+            with open(log1, "w", encoding="utf-8") as fp:
+                fp.write("init\n")
+            with open(log2, "w", encoding="utf-8") as fp:
+                fp.write("init\n")
+
+            stop_writer = threading.Event()
+
+            def spam_log():
+                line = "2026-12-05 16:40:00.000 DEBUG qml: unrelated noise " + ("x" * 200) + "\n"
+                with open(log1, "a", encoding="utf-8") as fp:
+                    while not stop_writer.is_set():
+                        fp.write(line * 64)
+                        fp.flush()
+
+            writer = threading.Thread(target=spam_log, daemon=True)
+            watcher = omamouse_lock.UserLogWatcherProcess(drop_privs=False, runtime_dir=rt)
+            writer.start()
+            try:
+                watcher.ensure(os.getuid(), 2900)
+                old_pid = watcher.pid
+                self.assertGreater(old_pid, 1)
+                time.sleep(0.05)
+
+                t0 = time.monotonic()
+                watcher.ensure(os.getuid(), 2901)
+                self.assertLess(time.monotonic() - t0, 0.5)
+                self.assertEqual(watcher._unreaped, set())
+                new_pid = watcher.pid
+                self.assertGreater(new_pid, 1)
+                self.assertNotEqual(new_pid, old_pid)
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(old_pid, os.WNOHANG)
+
+                time.sleep(0.05)
+                with open(log2, "a", encoding="utf-8") as fp:
+                    fp.write("2026-12-05 16:40:05.000 DEBUG qml: omarchy lock 2026-12-05T09:40:05Z lock-requested\n")
+                    fp.flush()
+                deadline = time.monotonic() + 1.0
+                events = []
+                while time.monotonic() < deadline and not events:
+                    events.extend(watcher.read_events())
+                    time.sleep(0.01)
+                self.assertIn("locked", events)
+            finally:
+                stop_writer.set()
+                writer.join(1.0)
+                watcher.stop()
+            self.assertEqual(watcher._unreaped, set())
+
 
 if __name__ == "__main__":
     unittest.main()

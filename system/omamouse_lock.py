@@ -975,15 +975,19 @@ def _open_confined_log_fd(rt_dir, qs_pid, expected_uid=None):
                     pass
 
 
+def _stop_requested(stop_fd):
+    try:
+        readable, _, _ = select.select([stop_fd], [], [], 0)
+        return stop_fd in readable
+    except (OSError, ValueError):
+        return True
+
+
 def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd, runtime_dir=None, drop_privs=True):
     _close_inherited_fds((out_fd, stop_fd))
     if drop_privs:
         _drop_privileges(uid, gid)
-    try:
-        readable, _, _ = select.select([stop_fd], [], [], 0)
-        if stop_fd in readable:
-            return
-    except (OSError, ValueError):
+    if _stop_requested(stop_fd):
         return
     rt = runtime_dir or ("/run/user/%d" % uid)
     opened = _open_confined_log_fd(rt, qs_pid, expected_uid=uid if drop_privs else None)
@@ -1025,6 +1029,8 @@ def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd, runtime_dir=None, d
                     os.lseek(fd, 0, os.SEEK_SET)
                     buf.clear()
                 while True:
+                    if _stop_requested(stop_fd):
+                        return
                     try:
                         chunk = os.read(fd, 65536)
                     except BlockingIOError:
@@ -1033,15 +1039,18 @@ def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd, runtime_dir=None, d
                         break
                     buf.extend(chunk)
                     while b"\n" in buf:
+                        if _stop_requested(stop_fd):
+                            return
                         idx = buf.index(b"\n")
                         raw_line = bytes(buf[:idx])
                         del buf[: idx + 1]
                         if len(raw_line) <= MAX_SHELL_LOG_LINE:
                             state = parse_shell_lock_line(raw_line.decode("utf-8", "replace"))
-                            if state == "locked":
-                                os.write(out_fd, b"locked\n")
-                            elif state == "unlocked":
-                                os.write(out_fd, b"unlocked\n")
+                            if state in ("locked", "unlocked"):
+                                try:
+                                    os.write(out_fd, (state + "\n").encode("ascii"))
+                                except OSError:
+                                    return
                     if len(buf) > MAX_SHELL_LOG_LINE:
                         buf.clear()
         finally:
