@@ -16,10 +16,13 @@ import omamouse_input
 
 
 class RelayTests(unittest.TestCase):
-    def _fake_char_stat(self, major, minor):
+    def _fake_char_stat(self, major, minor, ino=100, ctime_ns=1000, dev=5):
         return types.SimpleNamespace(
             st_mode=stat.S_IFCHR | 0o660,
             st_rdev=os.makedev(major, minor),
+            st_dev=dev,
+            st_ino=ino,
+            st_ctime_ns=ctime_ns,
         )
 
     def test_evdev_event_mapping_handles_clicks_and_scroll(self):
@@ -134,17 +137,26 @@ class RelayTests(unittest.TestCase):
             grants_dir = os.path.join(tmp, "grants")
             dev_fresh = "/dev/input/event10"
             dev_preexisting = "/dev/input/event11"
-            dev_reused = "/dev/input/event12"
+            dev_replaced_same_rdev = "/dev/input/event12"
+            dev_admin_changed_perm = "/dev/input/event13"
+            dev_admin_reapplied = "/dev/input/event14"
+            dev_removed = "/dev/input/event15"
 
             stats = {
-                dev_fresh: self._fake_char_stat(13, 74),
-                dev_preexisting: self._fake_char_stat(13, 75),
-                dev_reused: self._fake_char_stat(13, 76),
+                dev_fresh: self._fake_char_stat(13, 74, ino=101, ctime_ns=1000),
+                dev_preexisting: self._fake_char_stat(13, 75, ino=102, ctime_ns=1000),
+                dev_replaced_same_rdev: self._fake_char_stat(13, 76, ino=103, ctime_ns=1000),
+                dev_admin_changed_perm: self._fake_char_stat(13, 77, ino=104, ctime_ns=1000),
+                dev_admin_reapplied: self._fake_char_stat(13, 78, ino=105, ctime_ns=1000),
+                dev_removed: self._fake_char_stat(13, 79, ino=106, ctime_ns=1000),
             }
             acls = {
                 dev_fresh: "user::rw-\ngroup::rw-\nother::---\n",
                 dev_preexisting: "user::rw-\ngroup::rw-\ngroup:omamouse:r--\nmask::rw-\nother::---\n",
-                dev_reused: "user::rw-\ngroup::rw-\nother::---\n",
+                dev_replaced_same_rdev: "user::rw-\ngroup::rw-\nother::---\n",
+                dev_admin_changed_perm: "user::rw-\ngroup::rw-\nother::---\n",
+                dev_admin_reapplied: "user::rw-\ngroup::rw-\nother::---\n",
+                dev_removed: "user::rw-\ngroup::rw-\nother::---\n",
             }
             setfacl_calls = []
 
@@ -158,8 +170,49 @@ class RelayTests(unittest.TestCase):
 
             def fake_setfacl(args):
                 setfacl_calls.append(list(args))
+                target = args[-1]
+                if "-m" in args:
+                    acls[target] = "user::rw-\ngroup::rw-\ngroup:omamouse:r--\nmask::rw-\nother::---\n"
+                    cur = stats[target]
+                    stats[target] = self._fake_char_stat(
+                        os.major(cur.st_rdev),
+                        os.minor(cur.st_rdev),
+                        ino=cur.st_ino,
+                        ctime_ns=cur.st_ctime_ns + 50,
+                        dev=cur.st_dev,
+                    )
                 return True
 
+            for path in (
+                dev_fresh,
+                dev_preexisting,
+                dev_replaced_same_rdev,
+                dev_admin_changed_perm,
+                dev_admin_reapplied,
+                dev_removed,
+            ):
+                self.assertTrue(
+                    omamouse_input.grant_device_acl(
+                        path,
+                        grants_dir=grants_dir,
+                        stat_fn=fake_stat,
+                        getfacl_fn=fake_getfacl,
+                        setfacl_fn=fake_setfacl,
+                    )
+                )
+
+            self.assertEqual(
+                setfacl_calls,
+                [
+                    ["-n", "-m", "g:omamouse:r", "--", dev_fresh],
+                    ["-n", "-m", "g:omamouse:r", "--", dev_replaced_same_rdev],
+                    ["-n", "-m", "g:omamouse:r", "--", dev_admin_changed_perm],
+                    ["-n", "-m", "g:omamouse:r", "--", dev_admin_reapplied],
+                    ["-n", "-m", "g:omamouse:r", "--", dev_removed],
+                ],
+            )
+
+            setfacl_calls.clear()
             self.assertTrue(
                 omamouse_input.grant_device_acl(
                     dev_fresh,
@@ -169,37 +222,29 @@ class RelayTests(unittest.TestCase):
                     setfacl_fn=fake_setfacl,
                 )
             )
-            self.assertTrue(
-                omamouse_input.grant_device_acl(
-                    dev_preexisting,
-                    grants_dir=grants_dir,
-                    stat_fn=fake_stat,
-                    getfacl_fn=fake_getfacl,
-                    setfacl_fn=fake_setfacl,
-                )
-            )
-            self.assertTrue(
-                omamouse_input.grant_device_acl(
-                    dev_reused,
-                    grants_dir=grants_dir,
-                    stat_fn=fake_stat,
-                    getfacl_fn=fake_getfacl,
-                    setfacl_fn=fake_setfacl,
-                )
-            )
-            self.assertEqual(
-                setfacl_calls,
-                [
-                    ["-n", "-m", "g:omamouse:r", "--", dev_fresh],
-                    ["-n", "-m", "g:omamouse:r", "--", dev_reused],
-                ],
-            )
+            self.assertEqual(setfacl_calls, [])
 
-            stats[dev_reused] = self._fake_char_stat(13, 99)
-            setfacl_calls.clear()
+            stats[dev_replaced_same_rdev] = self._fake_char_stat(13, 76, ino=999, ctime_ns=1050)
+            acls[dev_admin_changed_perm] = "user::rw-\ngroup::rw-\ngroup:omamouse:rw-\nmask::rw-\nother::---\n"
+            stats[dev_admin_changed_perm] = self._fake_char_stat(13, 77, ino=104, ctime_ns=2000)
+            stats[dev_admin_reapplied] = self._fake_char_stat(13, 78, ino=105, ctime_ns=3000)
+            self.assertTrue(omamouse_input.forget_device_acl(dev_removed, grants_dir=grants_dir))
+
+            self.assertTrue(
+                omamouse_input.grant_device_acl(
+                    dev_admin_reapplied,
+                    grants_dir=grants_dir,
+                    stat_fn=fake_stat,
+                    getfacl_fn=fake_getfacl,
+                    setfacl_fn=fake_setfacl,
+                )
+            )
+            self.assertEqual(setfacl_calls, [])
+
             revoked = omamouse_input.revoke_granted_acls(
                 grants_dir=grants_dir,
                 stat_fn=fake_stat,
+                getfacl_fn=fake_getfacl,
                 setfacl_fn=fake_setfacl,
             )
             self.assertEqual(revoked, 1)

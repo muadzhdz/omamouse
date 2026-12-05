@@ -2,6 +2,7 @@
 import errno
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ SESSIONS_DIR = "/run/systemd/sessions"
 UDEV_DATA_DIR = "/run/udev/data"
 GRANTS_DIR = "/run/omamouse-grants"
 DEV_INPUT_PREFIX = "/dev/input/event"
+OMAMOUSE_ACL_ENTRY = "group:omamouse:r--"
 RESCAN_S = 2.0
 SEAT_POLL_S = 0.05
 LOCK_FRESHNESS_S = 1.0
@@ -116,29 +118,66 @@ def _default_setfacl(args):
     return proc.returncode == 0
 
 
+def _extract_omamouse_acl(acl_text):
+    if not isinstance(acl_text, str):
+        return None
+    for line in acl_text.splitlines():
+        if line.startswith("group:omamouse:"):
+            return line.split("\t", 1)[0].strip()
+    return None
+
+
+def _acl_digest(acl_text):
+    return hashlib.sha256(acl_text.encode("utf-8", "replace")).hexdigest()
+
+
+def _build_grant_record(st, acl_text):
+    return {
+        "dev_id": "%d:%d" % (os.major(st.st_rdev), os.minor(st.st_rdev)),
+        "st_dev": int(st.st_dev),
+        "st_ino": int(st.st_ino),
+        "ctime_ns": int(st.st_ctime_ns),
+        "acl_entry": _extract_omamouse_acl(acl_text),
+        "acl_sha256": _acl_digest(acl_text),
+    }
+
+
+def _grant_matches_record(rec, st, acl_text):
+    if not isinstance(rec, dict) or acl_text is None:
+        return False
+    cur = _build_grant_record(st, acl_text)
+    return (
+        cur["acl_entry"] == OMAMOUSE_ACL_ENTRY
+        and rec.get("acl_entry") == OMAMOUSE_ACL_ENTRY
+        and rec.get("dev_id") == cur["dev_id"]
+        and rec.get("st_dev") == cur["st_dev"]
+        and rec.get("st_ino") == cur["st_ino"]
+        and rec.get("ctime_ns") == cur["ctime_ns"]
+        and rec.get("acl_sha256") == cur["acl_sha256"]
+    )
+
+
 def _read_grants_ledger(ledger_path):
-    entries = {}
     try:
         with open(ledger_path, "r", encoding="utf-8", errors="replace") as fp:
-            raw = fp.read(65536)
+            raw = fp.read(131072)
     except OSError:
-        return entries
-    for line in raw.splitlines():
-        parts = line.strip().split(" ", 1)
-        if len(parts) != 2:
-            continue
-        dev_path, dev_id = parts[0], parts[1]
-        if dev_path and ":" in dev_id:
-            entries[dev_path] = dev_id
-    return entries
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {k: v for k, v in parsed.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
 def _write_grants_ledger(grants_dir, ledger_path, entries):
     tmp_path = os.path.join(grants_dir, "devices.tmp")
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
     try:
-        lines = "".join("%s %s\n" % (p, entries[p]) for p in sorted(entries.keys()))
-        os.write(fd, lines.encode("utf-8"))
+        payload = (json.dumps(entries, sort_keys=True) + "\n").encode("utf-8")
+        os.write(fd, payload)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -169,7 +208,6 @@ def grant_device_acl(
         return False
     if not stat.S_ISCHR(st.st_mode):
         return False
-    dev_id = "%d:%d" % (os.major(st.st_rdev), os.minor(st.st_rdev))
     getfacl = getfacl_fn or _default_getfacl
     setfacl = setfacl_fn or _default_setfacl
 
@@ -181,21 +219,67 @@ def grant_device_acl(
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         entries = _read_grants_ledger(ledger_path)
-        if entries.get(dev_path) == dev_id:
-            return bool(setfacl(["-n", "-m", "g:omamouse:r", "--", dev_path]))
         acl_text = getfacl(dev_path)
         if acl_text is None:
             return False
-        has_existing = any(line.startswith("group:omamouse:") for line in acl_text.splitlines())
-        if has_existing:
+        existing = entries.get(dev_path)
+        if _grant_matches_record(existing, st, acl_text):
+            return True
+        if _extract_omamouse_acl(acl_text) is not None:
             if dev_path in entries:
                 del entries[dev_path]
                 _write_grants_ledger(grants_dir, ledger_path, entries)
             return True
         if not setfacl(["-n", "-m", "g:omamouse:r", "--", dev_path]):
             return False
-        entries[dev_path] = dev_id
+        try:
+            post_st = stat_fn(dev_path)
+        except OSError:
+            return False
+        post_acl = getfacl(dev_path)
+        if (
+            not stat.S_ISCHR(post_st.st_mode)
+            or post_st.st_dev != st.st_dev
+            or post_st.st_ino != st.st_ino
+            or post_st.st_rdev != st.st_rdev
+            or post_acl is None
+            or _extract_omamouse_acl(post_acl) != OMAMOUSE_ACL_ENTRY
+        ):
+            if dev_path in entries:
+                del entries[dev_path]
+                _write_grants_ledger(grants_dir, ledger_path, entries)
+            return False
+        entries[dev_path] = _build_grant_record(post_st, post_acl)
         _write_grants_ledger(grants_dir, ledger_path, entries)
+        return True
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
+
+
+def forget_device_acl(dev_path, grants_dir=GRANTS_DIR, dev_prefix=DEV_INPUT_PREFIX):
+    if not _valid_dev_path(dev_path, dev_prefix):
+        return False
+    if not os.path.isdir(grants_dir):
+        return True
+    lock_path = os.path.join(grants_dir, "lock")
+    ledger_path = os.path.join(grants_dir, "devices")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        entries = _read_grants_ledger(ledger_path)
+        if dev_path in entries:
+            del entries[dev_path]
+            if entries:
+                _write_grants_ledger(grants_dir, ledger_path, entries)
+            else:
+                try:
+                    os.unlink(ledger_path)
+                except FileNotFoundError:
+                    pass
         return True
     finally:
         try:
@@ -209,10 +293,12 @@ def revoke_granted_acls(
     grants_dir=GRANTS_DIR,
     dev_prefix=DEV_INPUT_PREFIX,
     stat_fn=os.lstat,
+    getfacl_fn=None,
     setfacl_fn=None,
 ):
     if not os.path.isdir(grants_dir):
         return 0
+    getfacl = getfacl_fn or _default_getfacl
     setfacl = setfacl_fn or _default_setfacl
     lock_path = os.path.join(grants_dir, "lock")
     ledger_path = os.path.join(grants_dir, "devices")
@@ -222,7 +308,7 @@ def revoke_granted_acls(
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         entries = _read_grants_ledger(ledger_path)
-        for dev_path, expected_id in entries.items():
+        for dev_path, rec in entries.items():
             if not _valid_dev_path(dev_path, dev_prefix):
                 continue
             try:
@@ -231,13 +317,13 @@ def revoke_granted_acls(
                 continue
             if not stat.S_ISCHR(st.st_mode):
                 continue
-            cur_id = "%d:%d" % (os.major(st.st_rdev), os.minor(st.st_rdev))
-            if cur_id != expected_id:
+            acl_text = getfacl(dev_path)
+            if not _grant_matches_record(rec, st, acl_text):
                 continue
             if setfacl(["-n", "-x", "g:omamouse", "--", dev_path]):
                 revoked += 1
             else:
-                remaining[dev_path] = expected_id
+                remaining[dev_path] = rec
         if remaining:
             _write_grants_ledger(grants_dir, ledger_path, remaining)
         else:
@@ -1097,6 +1183,8 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) >= 2 and args[0] == "--grant-acl":
         return 0 if grant_device_acl(args[1]) else 1
+    if len(args) >= 2 and args[0] == "--forget-acl":
+        return 0 if forget_device_acl(args[1]) else 1
     if len(args) >= 1 and args[0] == "--revoke-acls":
         revoke_granted_acls()
         return 0
