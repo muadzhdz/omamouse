@@ -8,6 +8,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -15,16 +16,17 @@ import threading
 import time
 
 DEFAULT_SOCKET = "/run/omamouse/events.sock"
+DEFAULT_LOCK_SOCKET = "/run/omamouse-lock/status.sock"
 DEFAULT_SEAT = "seat0"
 SEATS_DIR = "/run/systemd/seats"
 SESSIONS_DIR = "/run/systemd/sessions"
 UDEV_DATA_DIR = "/run/udev/data"
-PROC_ROOT = "/proc"
+GRANTS_DIR = "/run/omamouse-grants"
+DEV_INPUT_PREFIX = "/dev/input/event"
 RESCAN_S = 2.0
 SEAT_POLL_S = 0.05
-LOCK_POLL_S = 0.5
-LEASE_TTL_S = 1.0
-MAX_CLIENT_LINE = 128
+LOCK_FRESHNESS_S = 1.0
+MAX_BROKER_LINE = 1024
 MAX_CLIENTS = 4
 MAX_ACCEPTS_PER_STEP = 16
 HI_RES_STEP = 120
@@ -82,6 +84,183 @@ def test_bit(buf, bit):
     if byte_index >= len(buf):
         return False
     return bool((buf[byte_index] >> (bit % 8)) & 1)
+
+
+def _default_getfacl(dev_path):
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/getfacl", "-cp", "--", dev_path],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _default_setfacl(args):
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/setfacl"] + list(args),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _read_grants_ledger(ledger_path):
+    entries = {}
+    try:
+        with open(ledger_path, "r", encoding="utf-8", errors="replace") as fp:
+            raw = fp.read(65536)
+    except OSError:
+        return entries
+    for line in raw.splitlines():
+        parts = line.strip().split(" ", 1)
+        if len(parts) != 2:
+            continue
+        dev_path, dev_id = parts[0], parts[1]
+        if dev_path and ":" in dev_id:
+            entries[dev_path] = dev_id
+    return entries
+
+
+def _write_grants_ledger(grants_dir, ledger_path, entries):
+    tmp_path = os.path.join(grants_dir, "devices.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+    try:
+        lines = "".join("%s %s\n" % (p, entries[p]) for p in sorted(entries.keys()))
+        os.write(fd, lines.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp_path, ledger_path)
+
+
+def _valid_dev_path(dev_path, dev_prefix):
+    if not isinstance(dev_path, str) or not dev_path.startswith(dev_prefix):
+        return False
+    if "\n" in dev_path or "\r" in dev_path or "\x00" in dev_path or " " in dev_path:
+        return False
+    return ".." not in dev_path.split("/")
+
+
+def grant_device_acl(
+    dev_path,
+    grants_dir=GRANTS_DIR,
+    dev_prefix=DEV_INPUT_PREFIX,
+    stat_fn=os.lstat,
+    getfacl_fn=None,
+    setfacl_fn=None,
+):
+    if not _valid_dev_path(dev_path, dev_prefix):
+        return False
+    try:
+        st = stat_fn(dev_path)
+    except OSError:
+        return False
+    if not stat.S_ISCHR(st.st_mode):
+        return False
+    dev_id = "%d:%d" % (os.major(st.st_rdev), os.minor(st.st_rdev))
+    getfacl = getfacl_fn or _default_getfacl
+    setfacl = setfacl_fn or _default_setfacl
+
+    os.makedirs(grants_dir, mode=0o700, exist_ok=True)
+    os.chmod(grants_dir, 0o700)
+    lock_path = os.path.join(grants_dir, "lock")
+    ledger_path = os.path.join(grants_dir, "devices")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        entries = _read_grants_ledger(ledger_path)
+        if entries.get(dev_path) == dev_id:
+            return bool(setfacl(["-n", "-m", "g:omamouse:r", "--", dev_path]))
+        acl_text = getfacl(dev_path)
+        if acl_text is None:
+            return False
+        has_existing = any(line.startswith("group:omamouse:") for line in acl_text.splitlines())
+        if has_existing:
+            if dev_path in entries:
+                del entries[dev_path]
+                _write_grants_ledger(grants_dir, ledger_path, entries)
+            return True
+        if not setfacl(["-n", "-m", "g:omamouse:r", "--", dev_path]):
+            return False
+        entries[dev_path] = dev_id
+        _write_grants_ledger(grants_dir, ledger_path, entries)
+        return True
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
+
+
+def revoke_granted_acls(
+    grants_dir=GRANTS_DIR,
+    dev_prefix=DEV_INPUT_PREFIX,
+    stat_fn=os.lstat,
+    setfacl_fn=None,
+):
+    if not os.path.isdir(grants_dir):
+        return 0
+    setfacl = setfacl_fn or _default_setfacl
+    lock_path = os.path.join(grants_dir, "lock")
+    ledger_path = os.path.join(grants_dir, "devices")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    revoked = 0
+    remaining = {}
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        entries = _read_grants_ledger(ledger_path)
+        for dev_path, expected_id in entries.items():
+            if not _valid_dev_path(dev_path, dev_prefix):
+                continue
+            try:
+                st = stat_fn(dev_path)
+            except OSError:
+                continue
+            if not stat.S_ISCHR(st.st_mode):
+                continue
+            cur_id = "%d:%d" % (os.major(st.st_rdev), os.minor(st.st_rdev))
+            if cur_id != expected_id:
+                continue
+            if setfacl(["-n", "-x", "g:omamouse", "--", dev_path]):
+                revoked += 1
+            else:
+                remaining[dev_path] = expected_id
+        if remaining:
+            _write_grants_ledger(grants_dir, ledger_path, remaining)
+        else:
+            try:
+                os.unlink(ledger_path)
+            except FileNotFoundError:
+                pass
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
+    if not remaining:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
+        try:
+            os.rmdir(grants_dir)
+        except OSError:
+            pass
+    return revoked
 
 
 def read_device_seat(major, minor, udev_data_dir=UDEV_DATA_DIR):
@@ -219,25 +398,7 @@ def parse_kv_file(path, limit=4096):
     return values
 
 
-def check_session_locked(session_id):
-    if not session_id or not SESSION_ID_RE.match(session_id):
-        return True
-    try:
-        proc = subprocess.run(
-            ["loginctl", "show-session", session_id, "-p", "LockedHint", "--value"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=0.5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    if proc.returncode != 0:
-        return True
-    return proc.stdout.decode("utf-8", "replace").strip().lower() != "no"
-
-
-def read_active_seat(seats_dir=SEATS_DIR, sessions_dir=SESSIONS_DIR, seat=DEFAULT_SEAT, lock_check_fn=None):
+def read_active_seat(seats_dir=SEATS_DIR, sessions_dir=SESSIONS_DIR, seat=DEFAULT_SEAT):
     seat_kv = parse_kv_file(os.path.join(seats_dir, seat))
     session_id = seat_kv.get("ACTIVE", "")
     uid_text = seat_kv.get("ACTIVE_UID", "")
@@ -266,106 +427,13 @@ def read_active_seat(seats_dir=SEATS_DIR, sessions_dir=SESSIONS_DIR, seat=DEFAUL
     if sess_kv.get("UID") and sess_kv.get("UID") != str(uid):
         return None
     devices = frozenset(d for d in sess_kv.get("DEVICES", "").split() if d)
-    if sess_kv.get("LOCKED") == "1":
-        locked = True
-        lock_verified = True
-    elif lock_check_fn is not None:
-        locked = bool(lock_check_fn(session_id))
-        lock_verified = True
-    else:
-        locked = True
-        lock_verified = False
     return {
         "seat": seat,
         "session": session_id,
         "uid": uid,
         "devices": devices,
-        "locked": locked,
-        "lock_verified": lock_verified,
+        "explicit_locked": sess_kv.get("LOCKED") == "1",
     }
-
-
-def _read_small_text(path, limit=4096):
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fp:
-            return fp.read(limit)
-    except OSError:
-        return None
-
-
-def _in_graphical_session_cgroup(cg_text, uid, session_id):
-    if not cg_text:
-        return False
-    session_scope = "/session-%s.scope" % session_id
-    session_slice = "/user.slice/user-%d.slice/user@%d.service/session.slice/" % (uid, uid)
-    for line in cg_text.splitlines():
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        cg_path = parts[2].strip()
-        if cg_path == session_scope or cg_path.endswith(session_scope):
-            return True
-        if cg_path.startswith(session_slice):
-            return True
-    return False
-
-
-def _parse_proc_status(status_text):
-    uid_vals = None
-    ppid = -1
-    if not status_text:
-        return None, -1
-    for line in status_text.splitlines():
-        if line.startswith("Uid:"):
-            uid_vals = line.split()[1:3]
-        elif line.startswith("PPid:"):
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    ppid = int(parts[1])
-                except ValueError:
-                    ppid = -1
-    return uid_vals, ppid
-
-
-def verify_peer_process(pid, uid, seat_state, proc_root=PROC_ROOT):
-    if seat_state is None or not seat_state.get("lock_verified") or seat_state.get("locked"):
-        return False
-    if uid != seat_state.get("uid") or pid <= 0:
-        return False
-    session_id = seat_state.get("session", "")
-    if not session_id:
-        return False
-
-    peer_dir = os.path.join(proc_root, str(pid))
-    peer_cg = _read_small_text(os.path.join(peer_dir, "cgroup"))
-    if not _in_graphical_session_cgroup(peer_cg, uid, session_id):
-        return False
-
-    peer_uids, ppid = _parse_proc_status(_read_small_text(os.path.join(peer_dir, "status")))
-    if not peer_uids or any(v != str(uid) for v in peer_uids) or ppid <= 1:
-        return False
-
-    raw_cmd = _read_small_text(os.path.join(peer_dir, "cmdline"))
-    if not raw_cmd:
-        return False
-    argv = [arg for arg in raw_cmd.split("\x00") if arg]
-    if not any(arg.endswith("/engine.py") and "omamouse" in arg for arg in argv):
-        return False
-
-    parent_dir = os.path.join(proc_root, str(ppid))
-    parent_comm = _read_small_text(os.path.join(parent_dir, "comm"), limit=128)
-    if parent_comm is None or parent_comm.strip() != "quickshell":
-        return False
-
-    parent_uids, _ = _parse_proc_status(_read_small_text(os.path.join(parent_dir, "status")))
-    if not parent_uids or any(v != str(uid) for v in parent_uids):
-        return False
-
-    parent_cg = _read_small_text(os.path.join(parent_dir, "cgroup"))
-    if not _in_graphical_session_cgroup(parent_cg, uid, session_id):
-        return False
-    return True
 
 
 def handle_pointer_event(dev, ev_type, code, value, emit_name, now=None):
@@ -455,20 +523,121 @@ def handle_pointer_event(dev, ev_type, code, value, emit_name, now=None):
                     emit_name(direction)
 
 
+class LockBrokerClient:
+    def __init__(self, socket_path=DEFAULT_LOCK_SOCKET, on_update=None):
+        self.socket_path = socket_path
+        self.on_update = on_update
+        self.lock = threading.Lock()
+        self.state = None
+        self.updated_at = 0.0
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="omamouse-lock-client", daemon=True)
+
+    def _set_state(self, state, ts):
+        with self.lock:
+            changed = state != self.state
+            self.state = state
+            self.updated_at = ts
+        if changed and self.on_update is not None:
+            self.on_update()
+
+    def get_state(self):
+        with self.lock:
+            return self.state, self.updated_at
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(1.0)
+
+    def _handle_line(self, raw_line):
+        try:
+            msg = json.loads(raw_line.decode("utf-8", "replace"))
+        except (ValueError, TypeError):
+            return
+        if not isinstance(msg, dict) or msg.get("evt") != "seat":
+            return
+        state = {
+            "session": str(msg.get("session", "")),
+            "uid": msg.get("uid") if isinstance(msg.get("uid"), int) and not isinstance(msg.get("uid"), bool) else -1,
+            "locked": msg.get("locked") is not False,
+            "verified": msg.get("verified") is True,
+        }
+        self._set_state(state, time.monotonic())
+
+    def _run(self):
+        while not self.stop_event.is_set():
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(0.5)
+            try:
+                sock.connect(self.socket_path)
+                sock.setblocking(False)
+            except OSError:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                self._set_state(None, 0.0)
+                self.stop_event.wait(0.25)
+                continue
+            buf = bytearray()
+            try:
+                while not self.stop_event.is_set():
+                    try:
+                        readable, _, _ = select.select([sock], [], [], 0.25)
+                    except (OSError, ValueError):
+                        break
+                    if not readable:
+                        continue
+                    try:
+                        chunk = sock.recv(4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    while b"\n" in buf:
+                        idx = buf.index(b"\n")
+                        raw_line = bytes(buf[:idx])
+                        del buf[: idx + 1]
+                        if len(raw_line) <= MAX_BROKER_LINE:
+                            self._handle_line(raw_line)
+                    if len(buf) > MAX_BROKER_LINE:
+                        buf.clear()
+            finally:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                self._set_state(None, 0.0)
+            if not self.stop_event.is_set():
+                self.stop_event.wait(0.25)
+
+
 class SeatMonitor:
-    def __init__(self, seat_state_fn, poll_s=0.25, lock_poll_s=LOCK_POLL_S, on_revoke=None):
+    def __init__(
+        self,
+        seat_state_fn,
+        broker_state_fn=None,
+        poll_s=SEAT_POLL_S,
+        freshness_s=LOCK_FRESHNESS_S,
+        on_revoke=None,
+    ):
         self.seat_state_fn = seat_state_fn
+        self.broker_state_fn = broker_state_fn or (lambda: (None, 0.0))
         self.poll_s = poll_s
-        self.lock_poll_s = lock_poll_s
+        self.freshness_s = freshness_s
         self.on_revoke = on_revoke
         self.lock = threading.Lock()
         self.state = None
         self.revocation_epoch = 0
-        self.last_lock_check = 0.0
-        self.cached_locked = True
-        self.cached_lock_session = ""
-        self.cached_lock_verified = False
         self.stop_event = threading.Event()
+        self.wake_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="omamouse-seat", daemon=True)
 
     def _publish(self, final_state, revoke=False):
@@ -482,6 +651,7 @@ class SeatMonitor:
             if (
                 revoke
                 or final_state is None
+                or not final_state.get("devices")
                 or not final_state.get("lock_verified")
                 or final_state.get("locked")
                 or next_session != prev_session
@@ -493,77 +663,53 @@ class SeatMonitor:
         if notify and self.on_revoke is not None:
             self.on_revoke()
 
-    def refresh_once(self, force_lock=False):
-        now = time.monotonic()
-        state = self.seat_state_fn(False)
-        if state is None:
-            self.cached_locked = True
-            self.cached_lock_session = ""
-            self.cached_lock_verified = False
+    def refresh_once(self):
+        pre = self.seat_state_fn()
+        if pre is None or not pre.get("devices"):
             self._publish(None, revoke=True)
             return None
 
-        session_id = state.get("session", "")
-        if state.get("lock_verified") is True and state.get("locked") is True:
-            self.last_lock_check = now
-            self.cached_locked = True
-            self.cached_lock_session = session_id
-            self.cached_lock_verified = True
-            final_state = dict(state, locked=True, lock_verified=True)
+        if pre.get("explicit_locked"):
+            final_state = dict(pre, locked=True, lock_verified=True)
             self._publish(final_state, revoke=True)
             return final_state
 
-        is_new_session = session_id != self.cached_lock_session or not self.cached_lock_verified
-        need_lock = force_lock or is_new_session or (now - self.last_lock_check >= self.lock_poll_s)
+        b_state, b_ts = self.broker_state_fn()
+        now = time.monotonic()
+        broker_fresh = b_state is not None and (now - b_ts) <= self.freshness_s
+        broker_matches = (
+            broker_fresh
+            and b_state.get("session") == pre.get("session")
+            and b_state.get("uid") == pre.get("uid")
+        )
+        broker_unlocked = broker_matches and b_state.get("verified") is True and b_state.get("locked") is False
+        broker_locked_verified = broker_matches and b_state.get("verified") is True and b_state.get("locked") is True
 
-        if is_new_session:
-            blocked = dict(state, locked=True, lock_verified=False)
-            self.cached_locked = True
-            self.cached_lock_session = ""
-            self.cached_lock_verified = False
-            self._publish(blocked, revoke=True)
+        post = self.seat_state_fn()
+        if post is None or not post.get("devices"):
+            self._publish(None, revoke=True)
+            return None
 
-        if need_lock:
-            checked = self.seat_state_fn(True)
-            post = self.seat_state_fn(False)
-            if (
-                post is not None
-                and post.get("lock_verified") is True
-                and post.get("locked") is True
-            ):
-                self.last_lock_check = time.monotonic()
-                self.cached_locked = True
-                self.cached_lock_session = post.get("session", "")
-                self.cached_lock_verified = True
-                final_state = dict(post, locked=True, lock_verified=True)
-                revoke = True
-            elif (
-                checked is not None
-                and post is not None
-                and checked.get("session", "") == session_id
-                and post.get("session", "") == session_id
-                and checked.get("uid") == state.get("uid")
-                and post.get("uid") == checked.get("uid")
-                and checked.get("lock_verified") is True
-            ):
-                self.last_lock_check = time.monotonic()
-                self.cached_locked = bool(checked.get("locked"))
-                self.cached_lock_session = session_id
-                self.cached_lock_verified = True
-                final_state = dict(post, locked=self.cached_locked, lock_verified=True)
-                revoke = self.cached_locked
-            else:
-                self.cached_locked = True
-                self.cached_lock_session = ""
-                self.cached_lock_verified = False
-                final_state = None if post is None else dict(post, locked=True, lock_verified=False)
-                revoke = True
-        else:
-            final_state = dict(state, locked=self.cached_locked, lock_verified=True)
-            revoke = self.cached_locked
+        if post.get("explicit_locked"):
+            final_state = dict(post, locked=True, lock_verified=True)
+            self._publish(final_state, revoke=True)
+            return final_state
 
-        self._publish(final_state, revoke=revoke)
+        if (
+            broker_unlocked
+            and post.get("session") == pre.get("session")
+            and post.get("uid") == pre.get("uid")
+        ):
+            final_state = dict(post, locked=False, lock_verified=True)
+            self._publish(final_state, revoke=False)
+            return final_state
+
+        final_state = dict(post, locked=True, lock_verified=broker_locked_verified)
+        self._publish(final_state, revoke=True)
         return final_state
+
+    def wake(self):
+        self.wake_event.set()
 
     def get_snapshot(self):
         with self.lock:
@@ -577,17 +723,22 @@ class SeatMonitor:
         self._publish(state)
 
     def start(self):
-        self.refresh_once(force_lock=True)
+        self.refresh_once()
         self.thread.start()
 
     def stop(self):
         self.stop_event.set()
+        self.wake_event.set()
         if self.thread.is_alive():
             self.thread.join(1.0)
 
     def _run(self):
-        while not self.stop_event.wait(self.poll_s):
-            self.refresh_once(force_lock=False)
+        while not self.stop_event.is_set():
+            self.wake_event.wait(self.poll_s)
+            self.wake_event.clear()
+            if self.stop_event.is_set():
+                break
+            self.refresh_once()
 
 
 class RelayServer:
@@ -595,33 +746,34 @@ class RelayServer:
         self,
         socket_path=DEFAULT_SOCKET,
         seat=DEFAULT_SEAT,
+        lock_socket_path=DEFAULT_LOCK_SOCKET,
         seat_state_fn=None,
-        lock_check_fn=check_session_locked,
-        peer_auth_fn=verify_peer_process,
+        broker_state_fn=None,
         probe_fn=None,
         glob_fn=None,
-        lease_ttl_s=LEASE_TTL_S,
+        lock_freshness_s=LOCK_FRESHNESS_S,
     ):
         self.socket_path = socket_path
         self.seat = seat
-        self.lease_ttl_s = lease_ttl_s
-        self.lock_check_fn = lock_check_fn
-        self.seat_state_fn = seat_state_fn or (
-            lambda check_lock: read_active_seat(
-                seat=self.seat,
-                lock_check_fn=self.lock_check_fn if check_lock else None,
-            )
-        )
+        self.lock_socket_path = lock_socket_path
+        self.seat_state_fn = seat_state_fn or (lambda: read_active_seat(seat=self.seat))
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
+        self.broker_client = None
+        if broker_state_fn is None:
+            self.broker_client = LockBrokerClient(
+                socket_path=self.lock_socket_path,
+                on_update=self._on_broker_update,
+            )
+            broker_state_fn = self.broker_client.get_state
         self.seat_monitor = SeatMonitor(
             self.seat_state_fn,
+            broker_state_fn=broker_state_fn,
             poll_s=SEAT_POLL_S,
-            lock_poll_s=LOCK_POLL_S,
+            freshness_s=lock_freshness_s,
             on_revoke=self._wake,
         )
-        self.peer_auth_fn = peer_auth_fn
         self.probe_fn = probe_fn or (lambda p: probe_evdev_device(p, seat=self.seat))
         self.glob_fn = glob_fn or (lambda: sorted(glob.glob("/dev/input/event*")))
         self.server_sock = None
@@ -633,6 +785,10 @@ class RelayServer:
         self.seat_epoch = -1
         self.stopping = False
 
+    def _on_broker_update(self):
+        self.seat_monitor.wake()
+        self._wake()
+
     def _wake(self):
         if self.wake_w < 0:
             return
@@ -640,6 +796,14 @@ class RelayServer:
             os.write(self.wake_w, b"x")
         except OSError:
             pass
+
+    def _is_state_eligible(self, state):
+        return (
+            state is not None
+            and bool(state.get("devices"))
+            and state.get("lock_verified") is True
+            and not state.get("locked")
+        )
 
     def open_socket(self):
         parent = os.path.dirname(self.socket_path)
@@ -712,31 +876,18 @@ class RelayServer:
         return True
 
     def _evict_ineligible(self):
+        eligible = self._is_state_eligible(self.seat_state)
+        seat_uid = self.seat_state.get("uid") if eligible else None
         for fd in list(self.clients.keys()):
             client = self.clients.get(fd)
             if client is None:
                 continue
-            if not self.peer_auth_fn(client["pid"], client["uid"], self.seat_state):
+            if not eligible or client["uid"] != seat_uid:
                 self._drop_client(fd)
-
-    def _revoke_all_leases(self):
-        for client in self.clients.values():
-            client["lease_session"] = None
-            client["lease_until"] = 0.0
 
     def _sync_seat_state(self):
         state, epoch = self.seat_monitor.get_snapshot()
         if epoch != self.seat_epoch or state != self.seat_state:
-            prev_session = self.seat_state.get("session") if self.seat_state else None
-            next_session = state.get("session") if state else None
-            if (
-                epoch != self.seat_epoch
-                or state is None
-                or not state.get("lock_verified")
-                or state.get("locked")
-                or next_session != prev_session
-            ):
-                self._revoke_all_leases()
             self.seat_epoch = epoch
             self.seat_state = state
             self._evict_ineligible()
@@ -744,12 +895,16 @@ class RelayServer:
         return self.seat_state
 
     def _active_device_names(self):
-        allowed = self.seat_state.get("devices") if self.seat_state else None
+        if not self._is_state_eligible(self.seat_state):
+            return []
+        allowed = self.seat_state.get("devices")
+        if not allowed:
+            return []
         names = []
         for dev in self.devices.values():
             if dev.get("seat") != self.seat:
                 continue
-            if allowed and dev.get("dev_id") not in allowed:
+            if dev.get("dev_id") not in allowed:
                 continue
             names.append(dev["name"])
         return sorted(names)
@@ -777,76 +932,20 @@ class RelayServer:
             if self._send_to(fd, payload):
                 client["last_report"] = report
 
-    def _handle_client_command(self, fd, line):
-        client = self.clients.get(fd)
-        if client is None:
-            return
-        try:
-            msg = json.loads(line)
-        except (ValueError, TypeError):
-            self._drop_client(fd)
-            return
-        if not isinstance(msg, dict):
-            self._drop_client(fd)
-            return
-        cmd = msg.get("cmd")
-        seq = msg.get("seq")
-        if seq is not None:
-            if isinstance(seq, bool) or not isinstance(seq, int) or seq <= 0:
-                self._drop_client(fd)
-                return
-            if seq <= client["last_seq"]:
-                return
-            client["last_seq"] = seq
-        elif client["last_seq"] > 0:
-            self._drop_client(fd)
-            return
-        if cmd == "revoke" or (cmd == "lease" and msg.get("unlocked") is not True):
-            client["lease_session"] = None
-            client["lease_until"] = 0.0
-            if msg.get("lock") is True or msg.get("locked") is True:
-                self._drop_client(fd)
-            return
-        if cmd == "lease" and msg.get("unlocked") is True:
-            state = self._sync_seat_state()
-            if (
-                state is None
-                or not state.get("lock_verified")
-                or state.get("locked")
-                or client["uid"] != state.get("uid")
-                or not self.peer_auth_fn(client["pid"], client["uid"], state)
-            ):
-                client["lease_session"] = None
-                client["lease_until"] = 0.0
-                self._drop_client(fd)
-                return
-            client["lease_session"] = state.get("session")
-            client["lease_until"] = time.monotonic() + self.lease_ttl_s
-            return
-        self._drop_client(fd)
-
     def broadcast_pointer(self, name, dev_id=None):
         state = self._sync_seat_state()
-        if state is None or not state.get("lock_verified") or state.get("locked") or not self.clients:
+        if not self._is_state_eligible(state) or not self.clients:
             return
         allowed = state.get("devices")
-        if dev_id is not None and allowed and dev_id not in allowed:
+        if not allowed or dev_id is None or dev_id not in allowed:
             return
-        now = time.monotonic()
-        session_id = state.get("session")
         payload = (json.dumps({"evt": "pointer", "name": name}) + "\n").encode("utf-8")
         for fd in list(self.clients.keys()):
-            client = self.clients.get(fd)
-            if client is None:
-                continue
-            if client["lease_session"] != session_id or now >= client["lease_until"]:
-                client["lease_session"] = None
-                client["lease_until"] = 0.0
-                continue
             self._send_to(fd, payload)
 
     def accept_clients(self):
         state = self._sync_seat_state()
+        eligible = self._is_state_eligible(state)
         for _ in range(MAX_ACCEPTS_PER_STEP):
             try:
                 conn, _ = self.server_sock.accept()
@@ -863,19 +962,7 @@ class RelayServer:
                 except OSError:
                     pass
                 continue
-            if state is None or not state.get("lock_verified") or state.get("locked") or uid != state.get("uid"):
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-                continue
-            if not self.peer_auth_fn(pid, uid, state):
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-                continue
-            if len(self.clients) >= MAX_CLIENTS:
+            if not eligible or uid != state.get("uid") or len(self.clients) >= MAX_CLIENTS:
                 try:
                     conn.close()
                 except OSError:
@@ -887,10 +974,6 @@ class RelayServer:
                 "pid": pid,
                 "uid": uid,
                 "last_report": None,
-                "lease_session": None,
-                "lease_until": 0.0,
-                "last_seq": 0,
-                "buf": bytearray(),
             }
             report, payload = self._device_payload()
             if self._send_to(fd, payload) and fd in self.clients:
@@ -948,32 +1031,7 @@ class RelayServer:
             elif fd == server_fd:
                 self.accept_clients()
             elif fd in self.clients:
-                client = self.clients.get(fd)
-                if client is None:
-                    continue
-                try:
-                    data = client["sock"].recv(256)
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    self._drop_client(fd)
-                    continue
-                if not data:
-                    self._drop_client(fd)
-                    continue
-                buf = client["buf"]
-                buf.extend(data)
-                if len(buf) > MAX_CLIENT_LINE * 2:
-                    self._drop_client(fd)
-                    continue
-                while b"\n" in buf and fd in self.clients:
-                    idx = buf.index(b"\n")
-                    raw_line = bytes(buf[:idx])
-                    del buf[: idx + 1]
-                    if len(raw_line) > MAX_CLIENT_LINE:
-                        self._drop_client(fd)
-                        break
-                    self._handle_client_command(fd, raw_line.decode("utf-8", "replace"))
+                self._drop_client(fd)
             elif fd in dev_fd_map:
                 dev = dev_fd_map[fd]
                 try:
@@ -1014,6 +1072,8 @@ class RelayServer:
             self.scan_devices()
 
     def run(self):
+        if self.broker_client is not None:
+            self.broker_client.start()
         self.seat_monitor.start()
         self._sync_seat_state()
         self.open_socket()
@@ -1028,11 +1088,20 @@ class RelayServer:
                 self.step(0.25)
         finally:
             self.seat_monitor.stop()
+            if self.broker_client is not None:
+                self.broker_client.stop()
             self.close()
 
 
-def main():
-    socket_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_SOCKET
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) >= 2 and args[0] == "--grant-acl":
+        return 0 if grant_device_acl(args[1]) else 1
+    if len(args) >= 1 and args[0] == "--revoke-acls":
+        revoke_granted_acls()
+        return 0
+
+    socket_path = args[0] if len(args) > 0 else DEFAULT_SOCKET
     server = RelayServer(socket_path=socket_path)
 
     def stop_handler(_signum, _frame):

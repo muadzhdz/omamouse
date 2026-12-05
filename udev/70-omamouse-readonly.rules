@@ -1,4 +1,4 @@
 ENV{ID_SEAT}=="?*", ENV{ID_SEAT}!="seat0", GOTO="omamouse_end"
-ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/bin/setfacl -n -m g:omamouse:r -- %N"
-ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/bin/setfacl -n -m g:omamouse:r -- %N"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/local/libexec/omamouse-input --grant-acl %N"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_JOYSTICK}!="1", RUN+="/usr/local/libexec/omamouse-input --grant-acl %N"
 LABEL="omamouse_end"

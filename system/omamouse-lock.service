@@ -1,0 +1,38 @@
+[Unit]
+Description=OmaMouse independent session lock verifier
+After=systemd-logind.service dbus.service
+
+[Service]
+Type=simple
+User=root
+Group=omamouse
+RuntimeDirectory=omamouse-lock
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I -u /usr/local/libexec/omamouse-lock
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+InaccessiblePaths=/home /root
+ReadOnlyPaths=/run/systemd/seats /run/systemd/sessions
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+SystemCallArchitectures=native
+DevicePolicy=closed
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

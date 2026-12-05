@@ -88,21 +88,17 @@ Item {
     }
   }
 
-  function revokeLeaseOnly() {
-    lockEpoch += 1
-    send({ cmd: "lease", unlocked: false, locked: false })
-  }
-
-  function revokeLease(markLocked) {
+  function markLockState(markLocked) {
     lockEpoch += 1
     verifiedUnlockGen = -1
     if (markLocked === true) {
       locked = true
       lockKnown = true
+      send({ cmd: "pause", value: true, locked: true })
     } else {
       lockKnown = false
+      send({ cmd: "pause", value: true })
     }
-    send({ cmd: "lease", unlocked: false, locked: markLocked === true })
   }
 
   function startLockProbe() {
@@ -114,9 +110,8 @@ Item {
   }
 
   function requestFreshLockCheck(revokeMode) {
-    if (revokeMode === "locked") revokeLease(true)
-    else if (revokeMode === "unknown") revokeLease(false)
-    else if (revokeMode === "lease") revokeLeaseOnly()
+    if (revokeMode === "locked") markLockState(true)
+    else if (revokeMode === "unknown") markLockState(false)
     else lockEpoch += 1
     if (!soundEnabled || engineLockGen < 0) return
     if (lockProc.running) {
@@ -299,7 +294,7 @@ Item {
   }
 
   onSoundEnabledChanged: {
-    revokeLease(false)
+    markLockState(false)
     restartEngine()
   }
 
@@ -470,7 +465,7 @@ Item {
         root.verifiedUnlockGen = -1
         root.locked = true
         root.lockKnown = true
-        root.send({ cmd: "lease", unlocked: false, locked: true })
+        root.send({ cmd: "pause", value: true, locked: true })
       } else if (exitCode === 1 && !stale && root.soundEnabled) {
         var wasPaused = root.shouldPause
         root.verifiedUnlockGen = root.lockProbeGen
@@ -479,11 +474,10 @@ Item {
         if (wasPaused && !root.shouldPause) {
           root.send({ cmd: "pause", value: false, lockGen: root.lockProbeGen })
         }
-        root.send({ cmd: "lease", unlocked: true, lockGen: root.lockProbeGen })
       } else {
         root.verifiedUnlockGen = -1
         root.lockKnown = false
-        root.send({ cmd: "lease", unlocked: false, locked: false })
+        root.send({ cmd: "pause", value: true })
         if (stale && root.soundEnabled) queued = true
       }
       if (queued && root.soundEnabled) Qt.callLater(function() { root.startLockProbe() })
@@ -507,9 +501,7 @@ Item {
       if (!root.soundEnabled || !event || !event.name) return
       var name = String(event.name)
       var data = String(event.data || "").trim()
-      if ((name === "activewindowv2" && data === "") || (name === "activewindow" && data === ",") || name === "activelayout") {
-        root.requestFreshLockCheck("lease")
-      } else if (name === "openlayer" || name === "closelayer" || name === "focusedmon" || name === "focusedmonv2" || name === "monitorremoved" || name === "configreloaded") {
+      if ((name === "activewindowv2" && data === "") || (name === "activewindow" && data === ",") || name === "activelayout" || name === "openlayer" || name === "closelayer" || name === "focusedmon" || name === "focusedmonv2" || name === "monitorremoved" || name === "configreloaded") {
         root.requestFreshLockCheck("fresh")
       }
     }
@@ -524,7 +516,7 @@ Item {
       onRead: function(line) {
         var text = String(line || "")
         if (text.indexOf("PrepareForSleep (true") !== -1 || text.indexOf(".Session.Lock (") !== -1 || text.indexOf("'LockedHint': <true>") !== -1) {
-          root.revokeLease(true)
+          root.markLockState(true)
         } else if (text.indexOf("PrepareForSleep (false") !== -1 || text.indexOf(".Session.Unlock (") !== -1 || text.indexOf("'LockedHint': <false>") !== -1) {
           root.requestFreshLockCheck("unknown")
         }

@@ -1,6 +1,7 @@
 [Unit]
 Description=OmaMouse read-only pointer event relay
-After=systemd-udevd.service systemd-logind.service
+After=systemd-udevd.service systemd-logind.service omamouse-lock.service
+Wants=omamouse-lock.service
 
 [Service]
 Type=simple

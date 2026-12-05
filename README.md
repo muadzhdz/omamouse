@@ -14,7 +14,7 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
 - **Python 3** (standard library only — no third-party Python packages and no compiled binaries)
 - **`libpulse-simple.so.0`** (provided by PipeWire on Omarchy)
 - **`ffmpeg`** (optional, already shipped with Omarchy, used only if custom user soundpacks contain OGG/MP3/FLAC)
-- **Sandboxed read-only pointer relay (`omamouse-input.service`)**: a dedicated unprivileged system account (`omamouse`, never your login user) receives read-only (`r--`) POSIX ACL access to non-keyboard pointer `evdev` nodes and forwards only abstract click/scroll names over `/run/omamouse/events.sock` to the active `seat0` user UID (`SO_PEERCRED`):
+- **Sandboxed read-only pointer relay (`omamouse-input.service` + `omamouse-lock.service`)**: a dedicated unprivileged system account (`omamouse`, never your login user) receives tracked read-only (`r--`) POSIX ACL access to non-keyboard pointer `evdev` nodes and forwards only abstract click/scroll names over a one-way `/run/omamouse/events.sock` stream to the active `seat0` user UID (`SO_PEERCRED`) only while `omamouse-lock.service` independently verifies the session is unlocked:
 
 ```sh
 (
@@ -31,12 +31,16 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
   trap 'sudo rm -rf "$stage"' EXIT
   sudo chmod 700 "$stage"
   sudo install -m 600 -- "$plugin_dir/system/omamouse_input.py" "$stage/omamouse-input"
+  sudo install -m 600 -- "$plugin_dir/system/omamouse_lock.py" "$stage/omamouse-lock"
   sudo install -m 600 -- "$plugin_dir/system/omamouse-input.service" "$stage/omamouse-input.service"
+  sudo install -m 600 -- "$plugin_dir/system/omamouse-lock.service" "$stage/omamouse-lock.service"
   sudo install -m 600 -- "$plugin_dir/udev/70-omamouse-readonly.rules" "$stage/70-omamouse-readonly.rules"
   sudo sha256sum -c <<EOF
-aaadf956bba9cd76685361f98088aefad8b4546d11bcd4c4bd8336b01b3397b5  $stage/omamouse-input
-e9d1f9d4075ef43a8d60f4458af712075589b3f82e83d93114f58a21ab690e4b  $stage/omamouse-input.service
-6fe7df09c5973abe9f94e2706295f6a2605344942e9204a993972df1f05a7b3f  $stage/70-omamouse-readonly.rules
+8abd18f612ab7eb098958e55e22e39cf85a000bc9087002c56d8b5b5c38ae98d  $stage/omamouse-input
+d6f2bb7f1f922927a6d7a45c54fea77fb46e7b15b6387249e87384736fc3c007  $stage/omamouse-lock
+ffd4b1a5c0af60a1896941fe5eed0bd1821ce85e93949b6b550ac90b7ab45728  $stage/omamouse-input.service
+aff403ff9a437b1f8f3de75023bf94534ebc6abf1bae567160cfb9d41f51bd8c  $stage/omamouse-lock.service
+c526df721f29a25cd646377863e9d0decd4abf63d41f8b45807a303dd73ae5d5  $stage/70-omamouse-readonly.rules
 EOF
   sudo install -d -m 755 /var/lib/omamouse
   if ! getent group omamouse >/dev/null; then
@@ -67,49 +71,38 @@ EOF
     fi
   fi
   sudo install -Dm755 "$stage/omamouse-input" /usr/local/libexec/omamouse-input
+  sudo install -Dm755 "$stage/omamouse-lock" /usr/local/libexec/omamouse-lock
   sudo install -Dm644 "$stage/omamouse-input.service" /etc/systemd/system/omamouse-input.service
+  sudo install -Dm644 "$stage/omamouse-lock.service" /etc/systemd/system/omamouse-lock.service
   sudo install -Dm644 "$stage/70-omamouse-readonly.rules" /etc/udev/rules.d/70-omamouse-readonly.rules
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=input
   sudo systemctl daemon-reload
-  sudo systemctl enable --now omamouse-input.service
+  sudo systemctl enable --now omamouse-lock.service omamouse-input.service
 )
 ```
 
-Fresh installs take effect immediately without adding your user to any group or rebooting. Setup copies the three privileged files into a root-owned `0700` staging directory, verifies their exact SHA-256 digests (and `OMAMOUSE_COMMIT` when set on a git checkout) before installing or activating them, verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
+Fresh installs take effect immediately without adding your user to any group or rebooting. Setup copies the five privileged files into a root-owned `0700` staging directory, verifies their exact SHA-256 digests (and `OMAMOUSE_COMMIT` when set on a git checkout) before installing or activating them, verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
-If you previously installed the legacy `1.0.0` `uaccess` rule or added your login user to the `omamouse` group, remove the legacy rule and group membership first, remove the legacy per-user ACL only on `seat0` non-keyboard/non-joystick pointer devices while preserving existing ACL masks (`setfacl -n`), verify ownership of any existing `omamouse` account (adopt an earlier OmaMouse system user with `sudo usermod -c "OmaMouse input relay" omamouse` after inspecting `getent passwd omamouse`), then re-run the setup block above and **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` clears any sticky `uaccess` tag left by the removed `1.0.0` rule:
+If you previously installed the legacy `1.0.0` `uaccess` rule or added your login user to the `omamouse` group, remove the legacy rule and group membership first, verify ownership of any existing `omamouse` account (adopt an earlier OmaMouse system user with `sudo usermod -c "OmaMouse input relay" omamouse` after inspecting `getent passwd omamouse`), then re-run the setup block above and **replug external mice and reboot** (for built-in touchpads/internal pointers) so `systemd-udev` clears only the `uaccess`-managed grant without disturbing any independently managed per-user ACLs:
 
 ```sh
 if [ -f /etc/udev/rules.d/70-omamouse-uaccess.rules ]; then
   sudo rm -f /etc/udev/rules.d/70-omamouse-uaccess.rules
-  for dev in /dev/input/event*; do
-    [ -c "$dev" ] || continue
-    props=$(udevadm info -q property "$dev" 2>/dev/null)
-    seat=$(printf '%s\n' "$props" | awk -F= '$1=="ID_SEAT" {print $2; exit}')
-    [ -z "$seat" ] || [ "$seat" = "seat0" ] || continue
-    case "$props" in
-      *ID_INPUT_KEYBOARD=1*|*ID_INPUT_JOYSTICK=1*) continue ;;
-      *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*)
-        if getfacl -cp "$dev" 2>/dev/null | grep -q "^user:$USER:"; then
-          sudo setfacl -n -x "u:$USER" -- "$dev"
-        fi
-        ;;
-    esac
-  done
+  sudo udevadm control --reload-rules
 fi
 if getent group omamouse 2>/dev/null | cut -d: -f4 | tr ',' '\n' | grep -qx "$USER"; then
   sudo gpasswd -d "$USER" omamouse
 fi
 ```
 
-After replugging/rebooting, verify that your login user is not in `omamouse` or `input`, `omamouse-input.service` is active, and every connected non-keyboard pointer node shows `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-`, and **no** `uaccess` in `TAGS`:
+After replugging/rebooting, verify that your login user is not in `omamouse` or `input`, both `omamouse-lock.service` and `omamouse-input.service` are active, and every connected non-keyboard pointer node shows `group:omamouse:r--`, `other::---`, **no** `user:<your-user>:rw-`, and **no** `uaccess` in `TAGS`:
 
 ```sh
 id -nG
-systemctl is-active omamouse-input.service
+systemctl is-active omamouse-lock.service omamouse-input.service
 for dev in /dev/input/event*; do
   props=$(udevadm info -q property "$dev" 2>/dev/null)
   case "$props" in
@@ -125,8 +118,9 @@ done
 ### Privilege Boundary & Privacy
 
 - Your desktop user account never has read or write access to `/dev/input/event*` and cannot write to pointer devices or call `EVIOCGRAB` from any session.
-- `udev/70-omamouse-readonly.rules` restricts matching to `seat0`, enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, and adds only `g:omamouse:r` via `setfacl -n -m g:omamouse:r -- %N` without recalculating the ACL mask, preserving all existing device ACL grants, masks, and effective permissions so removal (`setfacl -n -x g:omamouse`) is cleanly reversible.
-- `/usr/local/libexec/omamouse-input` is installed root-owned (`0755`) outside the user checkout and runs under `omamouse-input.service` as unprivileged `User=omamouse` with `python3 -I`, `DevicePolicy=closed`, `DeviceAllow=char-input r`, `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, and empty capability sets. It verifies each device's seat (`seat0` and active session `DEVICES`), opens pointers `O_RDONLY` without `EVIOCGRAB`, checks peer eligibility (`SO_PEERCRED` UID, active graphical session cgroup, `quickshell` parent, `omamouse` `engine.py` cmdline, and post-query re-verified `logind` lock state where any positive lock observation immediately revokes leases) before reserving any connection slot, requires a short-TTL (`1.0s`) session-bound unlock lease from the verified shell peer that is revoked immediately on stock `omarchy.lock` transitions (`inotify` on the parent `quickshell` instance log), `logind` D-Bus lock/sleep signals, Hyprland events, unknown lock state, disconnect, expiry, or session change and always requires a fresh combined compositor + shell lock check (`engine.py --check-lock`) before reauthorizing, and delivers only abstract click/scroll names over `/run/omamouse/events.sock`.
+- `udev/70-omamouse-readonly.rules` restricts matching to `seat0`, enforces `ENV{ID_INPUT_KEYBOARD}!="1"` and `ENV{ID_INPUT_JOYSTICK}!="1"`, and invokes `/usr/local/libexec/omamouse-input --grant-acl %N`. Before adding `g:omamouse:r` via `setfacl -n -m g:omamouse:r -- %N` (without recalculating the ACL mask), it checks whether the node already carries an unrelated `group:omamouse:` ACL and skips modifying or recording it if so; every OmaMouse-created grant is recorded as `(path, major:minor)` under `/run/omamouse-grants` so `--revoke-acls` removes only grants OmaMouse created while preserving independently managed ACLs and masks.
+- Session lock verification runs outside the desktop user's UID in a separate service (`omamouse-lock.service`, `/usr/local/libexec/omamouse-lock`) with `DevicePolicy=closed` (zero `/dev/input` access), `InaccessiblePaths=/home /root`, and only `CAP_SETUID`/`CAP_SETGID` to fork a privilege-dropped child (`setgroups([])`, `setgid`, `setuid`, `PR_SET_NO_NEW_PRIVS`). It reads `seat0` and `logind` `LockedHint`, resolves the `logind` session `CONTROLLER` PID on the system bus, verifies that the compositor socket peer matches that `CONTROLLER` PID and `/proc/<pid>/exe` (`Hyprland`), verifies the `omarchy-shell` socket peer UID and `/proc/<pid>/exe` (`quickshell`), watches its instance log via `inotify` for immediate lock transitions, re-checks `seat0` after probing, and streams verified lock state over `/run/omamouse-lock/status.sock` (`root:omamouse 0660`) strictly to `omamouse-input.service`.
+- `/usr/local/libexec/omamouse-input` is installed root-owned (`0755`) outside the user checkout and runs under `omamouse-input.service` as unprivileged `User=omamouse` with `python3 -I`, `DevicePolicy=closed`, `DeviceAllow=char-input r`, `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `MemoryDenyWriteExecute=yes`, and empty capability sets. It verifies each device's seat (`seat0` and non-empty active session `DEVICES=`, failing closed whenever `DEVICES=` is missing or empty), opens pointers `O_RDONLY` without `EVIOCGRAB`, enforces `SO_PEERCRED` UID matching against the active `seat0` session only while `omamouse-lock.service` reports a fresh (`<= 1.0s`), session-bound verified unlocked state, and serves a strictly one-way stream of abstract click/scroll names on `/run/omamouse/events.sock` (dropping any client that attempts to write to it).
 - `Service.qml` discovers soundpacks through a bounded `engine.py --list-packs` helper (`max 128 packs / 512 scanned entries`), reads `config.json` asynchronously with `timeout 2 head -c 65537`, and `Model.js` enforces strict output-byte, pack-count, config-size, event-key, and entry limits before passing data to the engine.
 - `engine.py` never opens `/dev/input/*`, disconnects from `/run/omamouse/events.sock` while paused/locked, runs as a supervised child of `omarchy-shell` (`python3 -I`), confines custom sound files through pack-directory-anchored `openat` traversal (`O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`) with regular-file verification, standalone audio allowlisting (`.wav`/`.ogg`/`.opus`/`.flac`/`.mp3` with magic-byte validation, explicit `ffmpeg` demuxer `-f`, and `-protocol_whitelist pipe` over `pipe:0` so secondary file/network opens are denied), enforces file size, duration, memory, and decode-time limits, and decodes soundpacks off the IPC loop so lock-screen pauses remain immediately responsive.
 - No events, coordinates, or analytics are ever logged to disk or sent over the network.
@@ -142,7 +136,7 @@ OMAMOUSE_COMMIT="<reviewed-commit-sha>"
 git -C ~/.config/omarchy/plugins/io.github.muadzhdz.omamouse checkout --detach "$OMAMOUSE_COMMIT"
 ```
 
-Then run the verified setup block in [Requirements & Permissions](#requirements--permissions), which checks `OMAMOUSE_COMMIT` (when set) and validates the root-staged SHA-256 checksums of `omamouse-input`, `omamouse-input.service`, and `70-omamouse-readonly.rules` before installing or activating them.
+Then run the verified setup block in [Requirements & Permissions](#requirements--permissions), which checks `OMAMOUSE_COMMIT` (when set) and validates the root-staged SHA-256 checksums of `omamouse-input`, `omamouse-lock`, `omamouse-input.service`, `omamouse-lock.service`, and `70-omamouse-readonly.rules` before installing or activating them.
 
 ## Usage
 
@@ -221,30 +215,15 @@ Reopen the panel (or run `omarchy-shell omamouse refresh`) to load it automatica
 omarchy plugin remove io.github.muadzhdz.omamouse
 ```
 
-Optionally remove the pointer relay service, `udev` rule, OmaMouse ACL entry (limited to `seat0` non-keyboard/non-joystick pointer devices that carry `group:omamouse:`, preserving unrelated ACL grants and masks via `setfacl -n`), and only the `omamouse` principals whose exact UID/GID was recorded as created by setup:
+Optionally remove both relay services, the `udev` rule, only the `group:omamouse:` ACL entries recorded as created by OmaMouse (`--revoke-acls`, preserving independently managed ACLs and masks via `setfacl -n`), and only the `omamouse` principals whose exact UID/GID was recorded as created by setup:
 
 ```sh
-sudo systemctl disable --now omamouse-input.service 2>/dev/null || true
-had_omamouse_rule=0
-[ -f /etc/udev/rules.d/70-omamouse-readonly.rules ] && had_omamouse_rule=1
-sudo rm -f /etc/systemd/system/omamouse-input.service /usr/local/libexec/omamouse-input /etc/udev/rules.d/70-omamouse-readonly.rules
-sudo systemctl daemon-reload
-if [ "$had_omamouse_rule" = 1 ] || [ -f /var/lib/omamouse/managed-principals ]; then
-  for dev in /dev/input/event*; do
-    [ -c "$dev" ] || continue
-    props=$(udevadm info -q property "$dev" 2>/dev/null)
-    seat=$(printf '%s\n' "$props" | awk -F= '$1=="ID_SEAT" {print $2; exit}')
-    [ -z "$seat" ] || [ "$seat" = "seat0" ] || continue
-    case "$props" in
-      *ID_INPUT_KEYBOARD=1*|*ID_INPUT_JOYSTICK=1*) continue ;;
-      *ID_INPUT_MOUSE=1*|*ID_INPUT_TOUCHPAD=1*)
-        if getfacl -cp "$dev" 2>/dev/null | grep -q "^group:omamouse:"; then
-          sudo setfacl -n -x g:omamouse -- "$dev"
-        fi
-        ;;
-    esac
-  done
+sudo systemctl disable --now omamouse-input.service omamouse-lock.service 2>/dev/null || true
+if [ -x /usr/local/libexec/omamouse-input ]; then
+  sudo /usr/local/libexec/omamouse-input --revoke-acls
 fi
+sudo rm -f /etc/systemd/system/omamouse-input.service /etc/systemd/system/omamouse-lock.service /usr/local/libexec/omamouse-input /usr/local/libexec/omamouse-lock /etc/udev/rules.d/70-omamouse-readonly.rules
+sudo systemctl daemon-reload
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
 if [ -f /var/lib/omamouse/managed-principals ]; then
   managed_uid=$(awk -F= '$1=="user" {print $2; exit}' /var/lib/omamouse/managed-principals)
