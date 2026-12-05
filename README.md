@@ -36,7 +36,7 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
   sudo install -m 600 -- "$plugin_dir/system/omamouse-lock.service" "$stage/omamouse-lock.service"
   sudo install -m 600 -- "$plugin_dir/udev/70-omamouse-readonly.rules" "$stage/70-omamouse-readonly.rules"
   sudo sha256sum -c <<EOF
-393c2e54158f6f6770ad749ee024aba4f00c298f9fe7c334cdca78eba7ea7291  $stage/omamouse-input
+2d8d7e430b20e281bc40ec3d57facf2580c93ae733fe8b5ecaac2b685ea53645  $stage/omamouse-input
 2a5a0f7b3c39a9371b635772b2bac7259e24d04797205e716dd50152771ebecb  $stage/omamouse-lock
 ffd4b1a5c0af60a1896941fe5eed0bd1821ce85e93949b6b550ac90b7ab45728  $stage/omamouse-input.service
 c2b353d104166466f863a1f23456d38e96e16bafbb84af4f1cd9bb38c6bfcaba  $stage/omamouse-lock.service
