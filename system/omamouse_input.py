@@ -756,13 +756,13 @@ class SeatMonitor:
             return None
 
         if pre.get("explicit_locked"):
-            final_state = dict(pre, locked=True, lock_verified=True)
+            final_state = dict(pre, locked=True, lock_verified=True, lock_expires_at=0.0)
             self._publish(final_state, revoke=True)
             return final_state
 
         b_state, b_ts = self.broker_state_fn()
         now = time.monotonic()
-        broker_fresh = b_state is not None and (now - b_ts) <= self.freshness_s
+        broker_fresh = b_state is not None and b_ts > 0.0 and (now - b_ts) < self.freshness_s
         broker_matches = (
             broker_fresh
             and b_state.get("session") == pre.get("session")
@@ -777,20 +777,50 @@ class SeatMonitor:
             return None
 
         if post.get("explicit_locked"):
-            final_state = dict(post, locked=True, lock_verified=True)
+            final_state = dict(post, locked=True, lock_verified=True, lock_expires_at=0.0)
             self._publish(final_state, revoke=True)
             return final_state
 
+        b_state2, b_ts2 = self.broker_state_fn()
+        now2 = time.monotonic()
+        post_broker_fresh = b_state2 is not None and b_ts2 > 0.0 and (now2 - b_ts2) < self.freshness_s
+        post_broker_matches = (
+            post_broker_fresh
+            and b_state2.get("session") == post.get("session")
+            and b_state2.get("uid") == post.get("uid")
+        )
+        post_broker_unlocked = (
+            post_broker_matches
+            and b_state2.get("verified") is True
+            and b_state2.get("locked") is False
+        )
+        post_broker_locked_verified = (
+            post_broker_matches
+            and b_state2.get("verified") is True
+            and b_state2.get("locked") is True
+        )
+
         if (
             broker_unlocked
+            and post_broker_unlocked
             and post.get("session") == pre.get("session")
             and post.get("uid") == pre.get("uid")
         ):
-            final_state = dict(post, locked=False, lock_verified=True)
+            final_state = dict(
+                post,
+                locked=False,
+                lock_verified=True,
+                lock_expires_at=b_ts2 + self.freshness_s,
+            )
             self._publish(final_state, revoke=False)
             return final_state
 
-        final_state = dict(post, locked=True, lock_verified=broker_locked_verified)
+        final_state = dict(
+            post,
+            locked=True,
+            lock_verified=broker_locked_verified or post_broker_locked_verified,
+            lock_expires_at=0.0,
+        )
         self._publish(final_state, revoke=True)
         return final_state
 
@@ -842,6 +872,7 @@ class RelayServer:
         self.socket_path = socket_path
         self.seat = seat
         self.lock_socket_path = lock_socket_path
+        self.lock_freshness_s = lock_freshness_s
         self.seat_state_fn = seat_state_fn or (lambda: read_active_seat(seat=self.seat))
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
@@ -853,9 +884,10 @@ class RelayServer:
                 on_update=self._on_broker_update,
             )
             broker_state_fn = self.broker_client.get_state
+        self.broker_state_fn = broker_state_fn
         self.seat_monitor = SeatMonitor(
             self.seat_state_fn,
-            broker_state_fn=broker_state_fn,
+            broker_state_fn=self.broker_state_fn,
             poll_s=SEAT_POLL_S,
             freshness_s=lock_freshness_s,
             on_revoke=self._wake,
@@ -869,6 +901,7 @@ class RelayServer:
         self.permission_denied = False
         self.seat_state = None
         self.seat_epoch = -1
+        self._monitor_snapshot = None
         self.stopping = False
 
     def _on_broker_update(self):
@@ -883,13 +916,27 @@ class RelayServer:
         except OSError:
             pass
 
-    def _is_state_eligible(self, state):
-        return (
-            state is not None
-            and bool(state.get("devices"))
-            and state.get("lock_verified") is True
-            and not state.get("locked")
-        )
+    def _is_state_eligible(self, state, now=None):
+        if (
+            state is None
+            or not state.get("devices")
+            or state.get("lock_verified") is not True
+            or state.get("locked")
+        ):
+            return False
+        cur = time.monotonic() if now is None else now
+        if cur >= state.get("lock_expires_at", 0.0):
+            return False
+        b_state, b_ts = self.broker_state_fn()
+        if (
+            b_state is None
+            or b_ts <= 0.0
+            or (cur - b_ts) >= self.lock_freshness_s
+            or b_state.get("verified") is not True
+            or b_state.get("locked") is not False
+        ):
+            return False
+        return b_state.get("session") == state.get("session") and b_state.get("uid") == state.get("uid")
 
     def open_socket(self):
         parent = os.path.dirname(self.socket_path)
@@ -973,9 +1020,22 @@ class RelayServer:
 
     def _sync_seat_state(self):
         state, epoch = self.seat_monitor.get_snapshot()
-        if epoch != self.seat_epoch or state != self.seat_state:
+        snapshot = (epoch, state)
+        eligible = self._is_state_eligible(state)
+        if snapshot != self._monitor_snapshot:
+            self._monitor_snapshot = snapshot
             self.seat_epoch = epoch
-            self.seat_state = state
+            self.seat_state = (
+                state
+                if eligible
+                else (None if state is None else dict(state, locked=True, lock_verified=False, lock_expires_at=0.0))
+            )
+            self._evict_ineligible()
+            self._broadcast_devices()
+        elif not eligible and (self.clients or (self.seat_state is not None and not self.seat_state.get("locked"))):
+            self.seat_state = (
+                None if state is None else dict(state, locked=True, lock_verified=False, lock_expires_at=0.0)
+            )
             self._evict_ineligible()
             self._broadcast_devices()
         return self.seat_state
@@ -1170,8 +1230,13 @@ class RelayServer:
                 if now >= next_scan:
                     self.scan_devices()
                     next_scan = now + RESCAN_S
+                state = self._sync_seat_state()
+                wait_s = 0.25
+                if self._is_state_eligible(state, now=now):
+                    rem = state.get("lock_expires_at", 0.0) - now
+                    wait_s = min(0.25, max(0.01, rem))
+                self.step(wait_s)
                 self._sync_seat_state()
-                self.step(0.25)
         finally:
             self.seat_monitor.stop()
             if self.broker_client is not None:

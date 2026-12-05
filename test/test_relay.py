@@ -442,6 +442,79 @@ class RelayTests(unittest.TestCase):
                     s.close()
                 server.close()
 
+    def test_relay_expires_cached_unlock_and_evicts_even_when_seat_monitor_stalls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "events.sock")
+            current_uid = os.getuid()
+            seat_state = {
+                "seat": "seat0",
+                "session": "1",
+                "uid": current_uid,
+                "devices": frozenset(("13:73",)),
+                "explicit_locked": False,
+            }
+            broker_box = [(
+                {"session": "1", "uid": current_uid, "locked": False, "verified": True},
+                time.monotonic(),
+            )]
+
+            server = omamouse_input.RelayServer(
+                socket_path=sock_path,
+                seat_state_fn=lambda: dict(seat_state),
+                broker_state_fn=lambda: broker_box[0],
+                probe_fn=lambda p: (None, False),
+                glob_fn=lambda: [],
+                lock_freshness_s=0.12,
+            )
+            server.seat_monitor.refresh_once()
+            server._sync_seat_state()
+            server.open_socket()
+            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            late = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            disc_cli = None
+            try:
+                cli.connect(sock_path)
+                cli.settimeout(0.2)
+                server.accept_clients()
+                self.assertEqual(len(server.clients), 1)
+                cli.recv(4096)
+
+                time.sleep(0.15)
+                server.broadcast_pointer("left_down", dev_id="13:73")
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(cli.recv(256), b"")
+
+                late.connect(sock_path)
+                late.settimeout(0.2)
+                server.accept_clients()
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(late.recv(256), b"")
+
+                broker_box[0] = (
+                    {"session": "1", "uid": current_uid, "locked": False, "verified": True},
+                    time.monotonic(),
+                )
+                server.seat_monitor.refresh_once()
+                server._sync_seat_state()
+
+                disc_cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                disc_cli.connect(sock_path)
+                disc_cli.settimeout(0.2)
+                server.accept_clients()
+                self.assertEqual(len(server.clients), 1)
+                disc_cli.recv(4096)
+
+                broker_box[0] = (None, 0.0)
+                server._sync_seat_state()
+                self.assertEqual(len(server.clients), 0)
+                self.assertEqual(disc_cli.recv(256), b"")
+            finally:
+                cli.close()
+                late.close()
+                if disc_cli is not None:
+                    disc_cli.close()
+                server.close()
+
     def test_seat_monitor_rechecks_seat_after_broker_and_preserves_explicit_lock(self):
         current_uid = os.getuid()
         phase = [0]
