@@ -294,6 +294,18 @@ class LockBrokerTests(unittest.TestCase):
                 good.close()
                 srv.close()
 
+    def test_drop_all_caps_succeeds_and_verifies_zero_caps(self):
+        pid = os.fork()
+        if pid == 0:
+            try:
+                omamouse_lock._drop_all_caps()
+                os._exit(0)
+            except Exception:
+                os._exit(1)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

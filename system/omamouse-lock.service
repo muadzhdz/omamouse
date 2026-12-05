@@ -4,7 +4,7 @@ After=systemd-logind.service dbus.service
 
 [Service]
 Type=simple
-User=root
+User=omamouse
 Group=omamouse
 RuntimeDirectory=omamouse-lock
 RuntimeDirectoryMode=0750
@@ -30,6 +30,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_UNIX
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+AmbientCapabilities=CAP_SETUID CAP_SETGID
 SystemCallArchitectures=native
 DevicePolicy=closed
 UMask=0077
