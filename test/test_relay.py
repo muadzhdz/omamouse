@@ -608,6 +608,9 @@ class RelayTests(unittest.TestCase):
             match = re.search(pattern, readme)
             self.assertIsNotNone(match, f"missing sha256 entry for {staged_name}")
             self.assertEqual(match.group(1), actual)
+        self.assertIn("sudo systemctl restart omamouse-lock.service omamouse-input.service", readme)
+        self.assertIn("InvocationID", readme)
+        self.assertIn('state=$(systemctl show -p ActiveState --value "$unit")', readme)
 
 
 if __name__ == "__main__":

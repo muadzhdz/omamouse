@@ -70,6 +70,8 @@ EOF
       exit 1
     fi
   fi
+  prev_lock_inv=$(systemctl show -p InvocationID --value omamouse-lock.service 2>/dev/null || true)
+  prev_input_inv=$(systemctl show -p InvocationID --value omamouse-input.service 2>/dev/null || true)
   sudo install -Dm755 "$stage/omamouse-input" /usr/local/libexec/omamouse-input
   sudo install -Dm755 "$stage/omamouse-lock" /usr/local/libexec/omamouse-lock
   sudo install -Dm644 "$stage/omamouse-input.service" /etc/systemd/system/omamouse-input.service
@@ -78,11 +80,23 @@ EOF
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=input
   sudo systemctl daemon-reload
-  sudo systemctl enable --now omamouse-lock.service omamouse-input.service
+  sudo systemctl enable omamouse-lock.service omamouse-input.service
+  sudo systemctl restart omamouse-lock.service omamouse-input.service
+  for unit in omamouse-lock.service omamouse-input.service; do
+    state=$(systemctl show -p ActiveState --value "$unit")
+    sub=$(systemctl show -p SubState --value "$unit")
+    pid=$(systemctl show -p MainPID --value "$unit")
+    inv=$(systemctl show -p InvocationID --value "$unit")
+    if [ "$unit" = "omamouse-lock.service" ]; then prev_inv="$prev_lock_inv"; else prev_inv="$prev_input_inv"; fi
+    if [ "$state" != "active" ] || [ "$sub" != "running" ] || [ -z "$pid" ] || [ "$pid" -le 0 ] 2>/dev/null || [ -z "$inv" ] || [ "$inv" = "$prev_inv" ]; then
+      echo "$unit did not restart cleanly (state=$state/$sub pid=$pid)." >&2
+      exit 1
+    fi
+  done
 )
 ```
 
-Fresh installs take effect immediately without adding your user to any group or rebooting. Setup copies the five privileged files into a root-owned `0700` staging directory, verifies their exact SHA-256 digests (and `OMAMOUSE_COMMIT` when set on a git checkout) before installing or activating them, verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, and records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse.
+Fresh installs and upgrades take effect immediately without adding your user to any group or rebooting. Setup copies the five privileged files into a root-owned `0700` staging directory, verifies their exact SHA-256 digests (and `OMAMOUSE_COMMIT` when set on a git checkout) before installing or activating them, verifies actual group membership (both supplementary members and primary GIDs across `getent passwd`) before reusing an existing `omamouse` account/group, refuses unrelated principals, records created UID/GID values in `/var/lib/omamouse/managed-principals` so removal only deletes principals created by OmaMouse, enables and restarts both `omamouse-lock.service` and `omamouse-input.service`, and confirms a new active running `InvocationID` and `MainPID` for each unit.
 
 ### Upgrading from `1.0.0` & Verifying Permissions
 
