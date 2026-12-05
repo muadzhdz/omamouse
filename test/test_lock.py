@@ -74,6 +74,7 @@ class LockBrokerTests(unittest.TestCase):
 
     def test_probe_compositor_and_shell_verifies_peers_and_queries_sockets(self):
         with tempfile.TemporaryDirectory() as rt:
+            cur_uid = os.getuid()
             hypr_dir = os.path.join(rt, "hypr", "sig1")
             os.makedirs(hypr_dir)
             with open(os.path.join(hypr_dir, "hyprland.lock"), "w", encoding="utf-8") as fp:
@@ -83,11 +84,36 @@ class LockBrokerTests(unittest.TestCase):
             shell_id = hashlib.md5(b"/usr/share/omarchy/shell\nwayland-1").hexdigest()[:16]
             shell_sock_path = os.path.join(rt, "omarchy-shell-%s.sock" % shell_id)
 
-            hypr_reply = [b'[{"id":0,"solitaryBlockedBy":["WINDOWED"]}]']
+            hypr_monitors_reply = [b'[{"id":0,"solitaryBlockedBy":["WINDOWED"]}]']
+            hypr_layers_reply = [b'{"eDP-1":{"levels":{"2":[{"pid":2654,"namespace":"omarchy-bar"}]}}}']
             shell_reply = [b"OK\x1ffalse\x1e"]
             stop_evt = threading.Event()
 
-            def serve_one_shot(path, reply_box):
+            def serve_hypr(path):
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(path)
+                srv.listen(4)
+                srv.settimeout(0.05)
+                try:
+                    while not stop_evt.is_set():
+                        try:
+                            conn, _ = srv.accept()
+                        except socket.timeout:
+                            continue
+                        with conn:
+                            conn.settimeout(0.5)
+                            try:
+                                req = conn.recv(256)
+                                if req == b"j/layers":
+                                    conn.sendall(hypr_layers_reply[0])
+                                else:
+                                    conn.sendall(hypr_monitors_reply[0])
+                            except OSError:
+                                pass
+                finally:
+                    srv.close()
+
+            def serve_shell(path):
                 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 srv.bind(path)
                 srv.listen(4)
@@ -102,37 +128,38 @@ class LockBrokerTests(unittest.TestCase):
                             conn.settimeout(0.5)
                             try:
                                 conn.recv(256)
-                                conn.sendall(reply_box[0])
+                                conn.sendall(shell_reply[0])
                             except OSError:
                                 pass
                 finally:
                     srv.close()
 
-            t1 = threading.Thread(target=serve_one_shot, args=(hypr_sock_path, hypr_reply), daemon=True)
-            t2 = threading.Thread(target=serve_one_shot, args=(shell_sock_path, shell_reply), daemon=True)
+            t1 = threading.Thread(target=serve_hypr, args=(hypr_sock_path,), daemon=True)
+            t2 = threading.Thread(target=serve_shell, args=(shell_sock_path,), daemon=True)
             t1.start()
             t2.start()
             try:
                 peer_map = {
-                    hypr_sock_path: (2336, 1000),
-                    shell_sock_path: (2654, 1000),
+                    hypr_sock_path: (2336, cur_uid),
+                    shell_sock_path: (2654, cur_uid),
                 }
-                exe_map = {
-                    2336: "Hyprland",
-                    2654: "quickshell",
-                }
+                shell_valid = [True]
 
                 def fake_peer(sock):
                     return peer_map[sock.getpeername()]
 
-                def fake_exe(pid, names):
-                    return exe_map.get(pid) in names
+                def fake_hypr_ok(pid, uid):
+                    return pid == 2336 and uid == cur_uid
+
+                def fake_shell_ok(pid, uid, cpid, lpids):
+                    return shell_valid[0] and pid == 2654 and uid == cur_uid and cpid == 2336 and pid in lpids
 
                 status, qs_pid = omamouse_lock.probe_compositor_and_shell(
-                    1000,
+                    cur_uid,
                     2336,
                     runtime_dir=rt,
-                    verify_exe_fn=fake_exe,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
                     verify_peer_fn=fake_peer,
                 )
                 self.assertEqual(status, "unlocked")
@@ -140,45 +167,61 @@ class LockBrokerTests(unittest.TestCase):
 
                 shell_reply[0] = b"OK\x1ftrue\x1e"
                 status, qs_pid = omamouse_lock.probe_compositor_and_shell(
-                    1000,
+                    cur_uid,
                     2336,
                     runtime_dir=rt,
-                    verify_exe_fn=fake_exe,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
                     verify_peer_fn=fake_peer,
                 )
                 self.assertEqual(status, "locked")
                 self.assertEqual(qs_pid, 2654)
 
                 shell_reply[0] = b"OK\x1ffalse\x1e"
-                hypr_reply[0] = b'[{"id":0,"solitaryBlockedBy":["LOCK"]}]'
+                hypr_monitors_reply[0] = b'[{"id":0,"solitaryBlockedBy":["LOCK"]}]'
                 status, qs_pid = omamouse_lock.probe_compositor_and_shell(
-                    1000,
+                    cur_uid,
                     2336,
                     runtime_dir=rt,
-                    verify_exe_fn=fake_exe,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
                     verify_peer_fn=fake_peer,
                 )
                 self.assertEqual(status, "locked")
                 self.assertIsNone(qs_pid)
 
-                hypr_reply[0] = b'[{"id":0,"solitaryBlockedBy":["WINDOWED"]}]'
-                peer_map[hypr_sock_path] = (9999, 1000)
+                hypr_monitors_reply[0] = b'[{"id":0,"solitaryBlockedBy":["WINDOWED"]}]'
+                peer_map[hypr_sock_path] = (9999, cur_uid)
                 status, _ = omamouse_lock.probe_compositor_and_shell(
-                    1000,
+                    cur_uid,
                     2336,
                     runtime_dir=rt,
-                    verify_exe_fn=fake_exe,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
                     verify_peer_fn=fake_peer,
                 )
                 self.assertEqual(status, "unknown")
 
-                peer_map[hypr_sock_path] = (2336, 1000)
-                exe_map[2654] = "python3"
+                peer_map[hypr_sock_path] = (2336, cur_uid)
+                shell_valid[0] = False
                 status, _ = omamouse_lock.probe_compositor_and_shell(
-                    1000,
+                    cur_uid,
                     2336,
                     runtime_dir=rt,
-                    verify_exe_fn=fake_exe,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
+                    verify_peer_fn=fake_peer,
+                )
+                self.assertEqual(status, "unknown")
+
+                shell_valid[0] = True
+                hypr_layers_reply[0] = b'{"eDP-1":{"levels":{"2":[{"pid":9999,"namespace":"omarchy-bar"}]}}}'
+                status, _ = omamouse_lock.probe_compositor_and_shell(
+                    cur_uid,
+                    2336,
+                    runtime_dir=rt,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
                     verify_peer_fn=fake_peer,
                 )
                 self.assertEqual(status, "unknown")
@@ -186,6 +229,176 @@ class LockBrokerTests(unittest.TestCase):
                 stop_evt.set()
                 t1.join(1.0)
                 t2.join(1.0)
+
+    def test_verify_installed_omarchy_shell_rejects_spoofed_binaries_configs_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            usr_bin = os.path.join(tmp, "usr", "bin")
+            omarchy_root = os.path.join(tmp, "usr", "share", "omarchy")
+            shell_dir = os.path.join(omarchy_root, "shell")
+            omarchy_bin = os.path.join(omarchy_root, "bin")
+            proc_root = os.path.join(tmp, "proc")
+            fake_dir = os.path.join(tmp, "tmp_spoof")
+            for d in (usr_bin, shell_dir, omarchy_bin, proc_root, fake_dir):
+                os.makedirs(d, exist_ok=True)
+                os.chmod(d, 0o755)
+
+            hypr_bin = os.path.join(usr_bin, "Hyprland")
+            qs_bin = os.path.join(usr_bin, "quickshell")
+            bash_bin = os.path.join(usr_bin, "bash")
+            fake_qs = os.path.join(fake_dir, "quickshell")
+            shell_qml = os.path.join(shell_dir, "shell.qml")
+            launcher = os.path.join(omarchy_bin, "omarchy-launch-shell")
+            for f in (hypr_bin, qs_bin, bash_bin, fake_qs, shell_qml, launcher):
+                with open(f, "w", encoding="utf-8") as fp:
+                    fp.write("ok\n")
+                os.chmod(f, 0o755)
+
+            def make_proc(pid, exe_path, ppid, uid, cmdline, env_items, cgroup, tracer=0):
+                pdir = os.path.join(proc_root, str(pid))
+                os.makedirs(pdir, exist_ok=True)
+                exe_link = os.path.join(pdir, "exe")
+                if os.path.lexists(exe_link):
+                    os.unlink(exe_link)
+                os.symlink(exe_path, exe_link)
+                with open(os.path.join(pdir, "status"), "w", encoding="utf-8") as fp:
+                    fp.write(
+                        f"Name:\tproc\nPPid:\t{ppid}\nTracerPid:\t{tracer}\n"
+                        f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+                    )
+                with open(os.path.join(pdir, "cmdline"), "wb") as fp:
+                    fp.write(b"\x00".join(a.encode("utf-8") for a in cmdline) + b"\x00")
+                with open(os.path.join(pdir, "environ"), "wb") as fp:
+                    fp.write(b"\x00".join(e.encode("utf-8") for e in env_items) + b"\x00")
+                with open(os.path.join(pdir, "cgroup"), "w", encoding="utf-8") as fp:
+                    fp.write("0::" + cgroup + "\n")
+
+            cg = "/user.slice/user-1000.slice/user@1000.service/session.slice/wayland-wm@hyprland.desktop.service"
+            env_ok = [f"OMARCHY_PATH={omarchy_root}", "WAYLAND_DISPLAY=wayland-1"]
+            make_proc(2336, hypr_bin, 2310, 1000, ["Hyprland"], env_ok, cg)
+            make_proc(2800, bash_bin, 2336, 1000, ["/bin/bash", launcher], env_ok, cg)
+            make_proc(2900, qs_bin, 2800, 1000, ["quickshell", "-n", "-p", shell_dir], env_ok, cg)
+
+            self.assertTrue(
+                omamouse_lock.verify_installed_hyprland(
+                    2336, 1000, proc_root=proc_root, hyprland_bin=hypr_bin, require_root_uid=False
+                )
+            )
+            self.assertFalse(
+                omamouse_lock.verify_installed_hyprland(
+                    2336, 1000, proc_root=proc_root, hyprland_bin=hypr_bin, require_root_uid=True
+                )
+            )
+            self.assertTrue(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2900,
+                    1000,
+                    2336,
+                    frozenset((2900,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            make_proc(2901, fake_qs, 2800, 1000, ["quickshell", "-n", "-p", shell_dir], env_ok, cg)
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2901,
+                    1000,
+                    2336,
+                    frozenset((2901,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            make_proc(2902, qs_bin, 2800, 1000, ["quickshell", "-n", "-p", fake_dir], env_ok, cg)
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2902,
+                    1000,
+                    2336,
+                    frozenset((2902,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            make_proc(
+                2903,
+                qs_bin,
+                2800,
+                1000,
+                ["quickshell", "-n", "-p", shell_dir],
+                env_ok + ["LD_PRELOAD=/tmp/evil.so"],
+                cg,
+            )
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2903,
+                    1000,
+                    2336,
+                    frozenset((2903,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            make_proc(2904, qs_bin, 2800, 1000, ["quickshell", "-n", "-p", shell_dir], env_ok, cg, tracer=4242)
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2904,
+                    1000,
+                    2336,
+                    frozenset((2904,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            make_proc(2801, bash_bin, 1, 1000, ["/bin/bash", launcher], env_ok, cg)
+            make_proc(2905, qs_bin, 2801, 1000, ["quickshell", "-n", "-p", shell_dir], env_ok, cg)
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2905,
+                    1000,
+                    2336,
+                    frozenset((2905,)),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
+
+            self.assertFalse(
+                omamouse_lock.verify_installed_omarchy_shell(
+                    2900,
+                    1000,
+                    2336,
+                    frozenset(),
+                    proc_root=proc_root,
+                    omarchy_path=omarchy_root,
+                    quickshell_bin=qs_bin,
+                    bash_bin=bash_bin,
+                    require_root_uid=False,
+                )
+            )
 
     def test_evaluate_once_fails_closed_on_empty_devices_locks_and_seat_switch(self):
         base = {
