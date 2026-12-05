@@ -35,6 +35,9 @@ SHELL_LOCK_RE = re.compile(r"\bDEBUG qml: omarchy lock \S+ (.+)$")
 GRAPHICAL_TYPES = frozenset(("wayland", "x11"))
 
 PR_SET_NO_NEW_PRIVS = 38
+PR_CAP_AMBIENT = 47
+PR_CAP_AMBIENT_CLEAR_ALL = 4
+LINUX_CAPABILITY_VERSION_3 = 0x20080522
 IN_NONBLOCK = 0x800
 IN_CLOEXEC = 0x80000
 IN_MODIFY = 0x00000002
@@ -97,16 +100,54 @@ def read_seat_session(seats_dir=SEATS_DIR, sessions_dir=SESSIONS_DIR, seat=DEFAU
     }
 
 
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32), ("inheritable", ctypes.c_uint32)]
+
+
+def _drop_all_caps():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0:
+        raise OSError("prctl PR_CAP_AMBIENT_CLEAR_ALL failed")
+    hdr = _CapHeader(LINUX_CAPABILITY_VERSION_3, 0)
+    data = (_CapData * 2)()
+    if libc.capset(ctypes.byref(hdr), ctypes.byref(data)) != 0:
+        raise OSError("capset zero failed")
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        raise OSError("prctl PR_SET_NO_NEW_PRIVS failed")
+    with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as fp:
+        status_text = fp.read(8192)
+    zero_hex = "0000000000000000"
+    for prefix in ("CapEff:", "CapPrm:", "CapAmb:"):
+        matched = False
+        for line in status_text.splitlines():
+            if line.startswith(prefix):
+                if line.split(":", 1)[1].strip() != zero_hex:
+                    raise OSError("capability drop verification failed")
+                matched = True
+                break
+        if not matched:
+            raise OSError("missing capability status field")
+
+
 def check_logind_locked(session_id, run_fn=subprocess.run):
     if not session_id or not SESSION_ID_RE.match(session_id):
         return True
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "timeout": 0.4,
+        "check": False,
+    }
+    if run_fn is subprocess.run:
+        kwargs["preexec_fn"] = _drop_all_caps
     try:
         proc = run_fn(
             ["loginctl", "show-session", session_id, "-p", "LockedHint", "--value"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=0.4,
-            check=False,
+            **kwargs,
         )
     except (OSError, subprocess.TimeoutExpired):
         return True
@@ -118,6 +159,14 @@ def check_logind_locked(session_id, run_fn=subprocess.run):
 def resolve_controller_pid(controller_name, run_fn=subprocess.run):
     if not controller_name or not BUS_NAME_RE.match(controller_name):
         return None
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "timeout": 0.4,
+        "check": False,
+    }
+    if run_fn is subprocess.run:
+        kwargs["preexec_fn"] = _drop_all_caps
     try:
         proc = run_fn(
             [
@@ -131,10 +180,7 @@ def resolve_controller_pid(controller_name, run_fn=subprocess.run):
                 "s",
                 controller_name,
             ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=0.4,
-            check=False,
+            **kwargs,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -303,9 +349,7 @@ def _drop_privileges(uid, gid):
     os.setgroups([])
     os.setgid(gid)
     os.setuid(uid)
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
-        raise OSError("prctl PR_SET_NO_NEW_PRIVS failed")
+    _drop_all_caps()
     if os.getuid() != uid or os.geteuid() != uid or os.getgid() != gid or os.getegid() != gid:
         raise OSError("privilege drop verification failed")
 
