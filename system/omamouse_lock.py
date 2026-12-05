@@ -627,6 +627,222 @@ def _drop_privileges(uid, gid):
         raise OSError("privilege drop verification failed")
 
 
+def _close_inherited_fds(keep_fds):
+    keep = set(keep_fds)
+    try:
+        open_fds = [int(name) for name in os.listdir("/proc/self/fd")]
+    except OSError:
+        open_fds = range(3, 1024)
+    for fd in open_fds:
+        if fd >= 3 and fd not in keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _parse_probe_payload(raw_bytes):
+    try:
+        msg = json.loads(raw_bytes.decode("utf-8", "replace").strip())
+        status = msg.get("status", "unknown")
+        qs_pid = msg.get("qs_pid")
+        if status not in ("locked", "unlocked", "unknown"):
+            status = "unknown"
+        if not isinstance(qs_pid, int) or isinstance(qs_pid, bool) or qs_pid <= 1:
+            qs_pid = None
+        return status, qs_pid
+    except (ValueError, TypeError):
+        return "unknown", None
+
+
+def _run_user_probe_worker(uid, gid, req_r, resp_w, probe_fn=None):
+    _close_inherited_fds((req_r, resp_w))
+    _drop_privileges(uid, gid)
+    fn = probe_fn or probe_compositor_and_shell
+    buf = bytearray()
+    while True:
+        try:
+            chunk = os.read(req_r, 1024)
+        except OSError:
+            return
+        if not chunk:
+            return
+        buf.extend(chunk)
+        while b"\n" in buf:
+            idx = buf.index(b"\n")
+            raw_line = bytes(buf[:idx]).strip()
+            del buf[: idx + 1]
+            try:
+                controller_pid = int(raw_line.decode("utf-8", "replace"))
+            except ValueError:
+                controller_pid = -1
+            status, qs_pid = "unknown", None
+            if controller_pid > 1:
+                signal.alarm(2)
+                try:
+                    status, qs_pid = fn(uid, controller_pid)
+                except Exception:
+                    status, qs_pid = "unknown", None
+                finally:
+                    signal.alarm(0)
+            payload = (json.dumps({"status": status, "qs_pid": qs_pid}) + "\n").encode("utf-8")
+            try:
+                os.write(resp_w, payload)
+            except OSError:
+                return
+        if len(buf) > 1024:
+            buf.clear()
+
+
+class UserProbeWorker:
+    def __init__(self, drop_privs=True, probe_fn=None):
+        self.drop_privs = drop_privs
+        self.probe_fn = probe_fn or probe_compositor_and_shell
+        self.uid = None
+        self.pid = -1
+        self.req_w = -1
+        self.resp_r = -1
+        self._unreaped = set()
+
+    def _reap_unreaped(self):
+        for pid in list(self._unreaped):
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+                if done == pid:
+                    self._unreaped.discard(pid)
+            except ChildProcessError:
+                self._unreaped.discard(pid)
+            except OSError:
+                self._unreaped.discard(pid)
+
+    def _ensure_worker(self, uid):
+        self._reap_unreaped()
+        if self.uid == uid and self.pid > 0 and self.req_w >= 0 and self.resp_r >= 0:
+            try:
+                done, _ = os.waitpid(self.pid, os.WNOHANG)
+                if done == 0:
+                    return True
+                self.pid = -1
+            except OSError:
+                self.pid = -1
+        self.stop()
+        if self.drop_privs:
+            try:
+                gid = pwd.getpwuid(uid).pw_gid
+            except KeyError:
+                return False
+        else:
+            gid = os.getgid()
+        req_r, req_w = os.pipe()
+        resp_r, resp_w = os.pipe()
+        os.set_blocking(resp_r, False)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                if self.drop_privs:
+                    _run_user_probe_worker(uid, gid, req_r, resp_w, probe_fn=self.probe_fn)
+                else:
+                    _close_inherited_fds((req_r, resp_w))
+                    buf = bytearray()
+                    while True:
+                        chunk = os.read(req_r, 1024)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        while b"\n" in buf:
+                            idx = buf.index(b"\n")
+                            cpid = int(bytes(buf[:idx]).decode("utf-8", "replace").strip())
+                            del buf[: idx + 1]
+                            status, qs_pid = self.probe_fn(uid, cpid)
+                            os.write(resp_w, (json.dumps({"status": status, "qs_pid": qs_pid}) + "\n").encode("utf-8"))
+            except Exception:
+                pass
+            finally:
+                for fd in (req_r, resp_w):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                os._exit(0)
+        os.close(req_r)
+        os.close(resp_w)
+        self.uid = uid
+        self.pid = pid
+        self.req_w = req_w
+        self.resp_r = resp_r
+        return True
+
+    def probe(self, uid, controller_pid):
+        if uid <= 0 or controller_pid is None or controller_pid <= 1:
+            self.stop()
+            return "unknown", None
+        if not self._ensure_worker(uid):
+            return "unknown", None
+        try:
+            os.write(self.req_w, ("%d\n" % controller_pid).encode("utf-8"))
+        except OSError:
+            self.stop()
+            return "unknown", None
+        buf = bytearray()
+        deadline = time.monotonic() + PROBE_TIMEOUT_S
+        while time.monotonic() < deadline and len(buf) < 1024:
+            rem = max(0.01, deadline - time.monotonic())
+            try:
+                readable, _, _ = select.select([self.resp_r], [], [], min(0.05, rem))
+            except (OSError, ValueError):
+                self.stop()
+                return "unknown", None
+            if not readable:
+                continue
+            try:
+                chunk = os.read(self.resp_r, 1024)
+            except BlockingIOError:
+                continue
+            except OSError:
+                self.stop()
+                return "unknown", None
+            if not chunk:
+                self.stop()
+                return "unknown", None
+            buf.extend(chunk)
+            if b"\n" in buf:
+                return _parse_probe_payload(bytes(buf[: buf.index(b"\n")]))
+        self.stop()
+        return "unknown", None
+
+    def stop(self):
+        for attr in ("req_w", "resp_r"):
+            fd = getattr(self, attr, -1)
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, -1)
+        if self.pid > 0:
+            pid = self.pid
+            self.pid = -1
+            deadline = time.monotonic() + 0.3
+            reaped = False
+            while time.monotonic() < deadline:
+                try:
+                    done, _ = os.waitpid(pid, os.WNOHANG)
+                    if done == pid:
+                        reaped = True
+                        break
+                except ChildProcessError:
+                    reaped = True
+                    break
+                except OSError:
+                    reaped = True
+                    break
+                time.sleep(0.005)
+            if not reaped:
+                self._unreaped.add(pid)
+        self.uid = None
+        self._reap_unreaped()
+
+
 def probe_as_user(uid, controller_pid):
     if uid <= 0 or controller_pid is None or controller_pid <= 1:
         return "unknown", None
@@ -641,7 +857,8 @@ def probe_as_user(uid, controller_pid):
     pid = os.fork()
     if pid == 0:
         try:
-            os.close(r_fd)
+            _close_inherited_fds((w_fd,))
+            signal.alarm(2)
             _drop_privileges(uid, gid)
             status, qs_pid = probe_compositor_and_shell(uid, controller_pid)
             payload = (json.dumps({"status": status, "qs_pid": qs_pid}) + "\n").encode("utf-8")
@@ -658,6 +875,7 @@ def probe_as_user(uid, controller_pid):
     os.close(w_fd)
     buf = bytearray()
     deadline = time.monotonic() + PROBE_TIMEOUT_S
+    eof_seen = False
     try:
         while time.monotonic() < deadline and len(buf) < 1024:
             rem = max(0.01, deadline - time.monotonic())
@@ -674,38 +892,28 @@ def probe_as_user(uid, controller_pid):
             except OSError:
                 break
             if not chunk:
+                eof_seen = True
                 break
             buf.extend(chunk)
-            if b"\n" in buf:
-                break
     finally:
         try:
             os.close(r_fd)
         except OSError:
             pass
         if pid > 0:
-            try:
-                done, _ = os.waitpid(pid, os.WNOHANG)
-                if done == 0:
-                    os.kill(pid, signal.SIGKILL)
-                    os.waitpid(pid, 0)
-            except OSError:
-                pass
-
-    try:
-        msg = json.loads(buf.decode("utf-8", "replace").strip())
-        status = msg.get("status", "unknown")
-        qs_pid = msg.get("qs_pid")
-        if status not in ("locked", "unlocked", "unknown"):
-            status = "unknown"
-        if not isinstance(qs_pid, int) or qs_pid <= 1:
-            qs_pid = None
-        return status, qs_pid
-    except (ValueError, TypeError):
-        return "unknown", None
+            wait_end = time.monotonic() + (0.3 if eof_seen else 0.05)
+            while time.monotonic() < wait_end:
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                        break
+                except OSError:
+                    break
+                time.sleep(0.005)
+    return _parse_probe_payload(bytes(buf))
 
 
-def _run_user_log_watcher(uid, gid, qs_pid, out_fd):
+def _run_user_log_watcher(uid, gid, qs_pid, out_fd, stop_fd):
+    _close_inherited_fds((out_fd, stop_fd))
     _drop_privileges(uid, gid)
     rt = "/run/user/%d" % uid
     qs_root = os.path.realpath(os.path.join(rt, "quickshell"))
@@ -732,15 +940,16 @@ def _run_user_log_watcher(uid, gid, qs_pid, out_fd):
         buf = bytearray()
         try:
             while True:
-                if ifd >= 0:
-                    readable, _, _ = select.select([ifd], [], [], 0.5)
-                    if ifd in readable:
-                        try:
-                            os.read(ifd, 4096)
-                        except OSError:
-                            pass
-                else:
-                    time.sleep(0.1)
+                watch = [stop_fd] + ([ifd] if ifd >= 0 else [])
+                timeout = 0.5 if ifd >= 0 else 0.1
+                readable, _, _ = select.select(watch, [], [], timeout)
+                if stop_fd in readable:
+                    return
+                if ifd >= 0 and ifd in readable:
+                    try:
+                        os.read(ifd, 4096)
+                    except OSError:
+                        pass
                 cur_st = os.stat(path)
                 if cur_st.st_ino != ino:
                     return
@@ -777,9 +986,21 @@ class UserLogWatcherProcess:
         self.key = None
         self.pid = -1
         self.r_fd = -1
+        self.stop_w = -1
         self.buf = bytearray()
+        self._unreaped = set()
+
+    def _reap_unreaped(self):
+        for pid in list(self._unreaped):
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+                if done == pid:
+                    self._unreaped.discard(pid)
+            except (ChildProcessError, OSError):
+                self._unreaped.discard(pid)
 
     def ensure(self, uid, qs_pid):
+        self._reap_unreaped()
         target = (uid, qs_pid) if (uid is not None and uid > 0 and qs_pid is not None and qs_pid > 1) else None
         if target == self.key and self.pid > 0:
             try:
@@ -797,24 +1018,27 @@ class UserLogWatcherProcess:
         except KeyError:
             return
         r_fd, w_fd = os.pipe()
+        stop_r, stop_w = os.pipe()
         os.set_blocking(r_fd, False)
         pid = os.fork()
         if pid == 0:
             try:
-                os.close(r_fd)
-                _run_user_log_watcher(uid, gid, qs_pid, w_fd)
+                _run_user_log_watcher(uid, gid, qs_pid, w_fd, stop_r)
             except Exception:
                 pass
             finally:
-                try:
-                    os.close(w_fd)
-                except OSError:
-                    pass
+                for fd in (w_fd, stop_r):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
                 os._exit(0)
         os.close(w_fd)
+        os.close(stop_r)
         self.key = target
         self.pid = pid
         self.r_fd = r_fd
+        self.stop_w = stop_w
         self.buf = bytearray()
 
     def read_events(self):
@@ -841,28 +1065,34 @@ class UserLogWatcherProcess:
         return out
 
     def stop(self):
-        if self.r_fd >= 0:
-            try:
-                os.close(self.r_fd)
-            except OSError:
-                pass
-            self.r_fd = -1
+        for attr in ("stop_w", "r_fd"):
+            fd = getattr(self, attr, -1)
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, -1)
         if self.pid > 0:
-            try:
-                os.kill(self.pid, signal.SIGTERM)
-                deadline = time.monotonic() + 0.2
-                while time.monotonic() < deadline:
-                    if os.waitpid(self.pid, os.WNOHANG)[0] == self.pid:
-                        break
-                    time.sleep(0.01)
-                else:
-                    os.kill(self.pid, signal.SIGKILL)
-                    os.waitpid(self.pid, 0)
-            except OSError:
-                pass
+            pid = self.pid
             self.pid = -1
+            deadline = time.monotonic() + 0.3
+            reaped = False
+            while time.monotonic() < deadline:
+                try:
+                    done, _ = os.waitpid(pid, os.WNOHANG)
+                    if done == pid:
+                        reaped = True
+                        break
+                except (ChildProcessError, OSError):
+                    reaped = True
+                    break
+                time.sleep(0.005)
+            if not reaped:
+                self._unreaped.add(pid)
         self.key = None
         self.buf = bytearray()
+        self._reap_unreaped()
 
 
 class LockBrokerServer:
@@ -873,7 +1103,7 @@ class LockBrokerServer:
         seat_fn=None,
         logind_lock_fn=check_logind_locked,
         controller_pid_fn=resolve_controller_pid,
-        user_probe_fn=probe_as_user,
+        user_probe_fn=None,
         peer_uid_ok_fn=None,
         enable_log_watcher=True,
     ):
@@ -882,7 +1112,8 @@ class LockBrokerServer:
         self.seat_fn = seat_fn or (lambda: read_seat_session(seat=self.seat))
         self.logind_lock_fn = logind_lock_fn
         self.controller_pid_fn = controller_pid_fn
-        self.user_probe_fn = user_probe_fn
+        self.probe_worker = UserProbeWorker() if user_probe_fn is None else None
+        self.user_probe_fn = user_probe_fn or self.probe_worker.probe
         self.peer_uid_ok_fn = peer_uid_ok_fn or self._default_peer_uid_ok
         self.enable_log_watcher = enable_log_watcher
         self.watcher = UserLogWatcherProcess() if enable_log_watcher else None
@@ -923,6 +1154,8 @@ class LockBrokerServer:
     def close(self):
         if self.watcher is not None:
             self.watcher.stop()
+        if self.probe_worker is not None:
+            self.probe_worker.stop()
         for fd in list(self.clients.keys()):
             self._drop_client(fd)
         if self.server_sock is not None:

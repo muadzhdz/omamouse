@@ -519,6 +519,26 @@ class LockBrokerTests(unittest.TestCase):
         self.assertTrue(os.WIFEXITED(status))
         self.assertEqual(os.WEXITSTATUS(status), 0)
 
+    def test_user_probe_worker_reuses_child_and_reaps_cleanly_without_zombies(self):
+        worker = omamouse_lock.UserProbeWorker(
+            drop_privs=False,
+            probe_fn=lambda uid, cpid: ("unlocked", cpid + 1),
+        )
+        try:
+            res1 = worker.probe(os.getuid(), 2336)
+            first_pid = worker.pid
+            self.assertEqual(res1, ("unlocked", 2337))
+            self.assertGreater(first_pid, 1)
+            for _ in range(10):
+                self.assertEqual(worker.probe(os.getuid(), 2336), ("unlocked", 2337))
+                self.assertEqual(worker.pid, first_pid)
+        finally:
+            worker.stop()
+        self.assertEqual(worker.pid, -1)
+        self.assertEqual(worker._unreaped, set())
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(first_pid, os.WNOHANG)
+
 
 if __name__ == "__main__":
     unittest.main()
