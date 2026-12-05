@@ -274,7 +274,7 @@ class EngineTests(unittest.TestCase):
                 client.thread.join(1.0)
                 srv.close()
 
-    def test_relay_client_disconnects_while_paused_and_reconnects_without_cached_lease(self):
+    def test_relay_client_disconnects_while_paused_and_uses_one_way_socket(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "events.sock")
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -291,22 +291,16 @@ class EngineTests(unittest.TestCase):
             client.start()
             try:
                 conn1, _ = srv.accept()
-                conn1.settimeout(2.0)
+                conn1.settimeout(0.2)
                 deadline = time.monotonic() + 2.0
                 while client.sock is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-                client.grant_lease(lock_gen=0)
-                lease_msg = json.loads(conn1.recv(1024).decode("utf-8").strip())
-                self.assertEqual(lease_msg, {"cmd": "lease", "unlocked": True, "seq": 1})
+                with self.assertRaises(socket.timeout):
+                    conn1.recv(1024)
 
                 client.set_paused(True)
-                raw = b""
-                while True:
-                    chunk = conn1.recv(1024)
-                    if not chunk:
-                        break
-                    raw += chunk
-                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke", "seq": 2, "lock": True})
+                conn1.settimeout(2.0)
+                self.assertEqual(conn1.recv(1024), b"")
                 conn1.close()
 
                 events.clear()
@@ -319,11 +313,6 @@ class EngineTests(unittest.TestCase):
                 self.assertTrue(any(e.get("evt") == "relayConnected" and e.get("lockGen") == 0 for e in events))
                 with self.assertRaises(socket.timeout):
                     conn2.recv(1024)
-
-                self.assertTrue(client.grant_lease(lock_gen=0))
-                conn2.settimeout(2.0)
-                fresh_lease = json.loads(conn2.recv(1024).decode("utf-8").strip())
-                self.assertEqual(fresh_lease, {"cmd": "lease", "unlocked": True, "seq": 1})
                 conn2.close()
             finally:
                 client.stop()
@@ -481,11 +470,6 @@ class EngineTests(unittest.TestCase):
                 deadline = time.monotonic() + 2.0
                 while relay.sock is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertTrue(relay.grant_lease(lock_gen=0))
-                self.assertEqual(
-                    json.loads(conn.recv(1024).decode("utf-8").strip()),
-                    {"cmd": "lease", "unlocked": True, "seq": 1},
-                )
 
                 time.sleep(0.05)
                 with open(log_path, "a", encoding="utf-8") as fp:
@@ -493,13 +477,7 @@ class EngineTests(unittest.TestCase):
                     fp.flush()
 
                 self.assertTrue(lock_seen.wait(1.0))
-                raw = b""
-                while True:
-                    chunk = conn.recv(1024)
-                    if not chunk:
-                        break
-                    raw += chunk
-                self.assertEqual(json.loads(raw.decode("utf-8").strip()), {"cmd": "revoke", "seq": 2, "lock": True})
+                self.assertEqual(conn.recv(1024), b"")
                 self.assertTrue(mixer.paused)
                 self.assertTrue(relay.paused)
                 self.assertEqual(relay.get_lock_generation(), 1)
@@ -520,74 +498,7 @@ class EngineTests(unittest.TestCase):
                 relay.thread.join(1.0)
                 srv.close()
 
-    def test_relay_client_serializes_concurrent_grants_and_lock_revocation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sock_path = os.path.join(tmp, "events.sock")
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(sock_path)
-            srv.listen(4)
-            srv.settimeout(2.0)
-
-            class StubMixer:
-                def trigger(self, name, preview=False):
-                    return True
-
-            client = engine.RelayClient(StubMixer(), lambda _: None, socket_path=sock_path)
-            client.start()
-            try:
-                conn, _ = srv.accept()
-                conn.settimeout(2.0)
-                deadline = time.monotonic() + 2.0
-                while client.sock is None and time.monotonic() < deadline:
-                    time.sleep(0.01)
-
-                received = bytearray()
-
-                def read_all():
-                    while True:
-                        chunk = conn.recv(4096)
-                        if not chunk:
-                            break
-                        received.extend(chunk)
-
-                reader = threading.Thread(target=read_all)
-                reader.start()
-
-                stop_grants = threading.Event()
-                started = threading.Event()
-
-                def spam_grants():
-                    started.set()
-                    for _ in range(500):
-                        if stop_grants.is_set():
-                            break
-                        client.grant_lease(lock_gen=0)
-                        time.sleep(0.0001)
-
-                t = threading.Thread(target=spam_grants)
-                t.start()
-                self.assertTrue(started.wait(1.0))
-                time.sleep(0.005)
-                client.on_lock_transition()
-                stop_grants.set()
-                t.join(1.0)
-                reader.join(2.0)
-                conn.close()
-
-                frames = [json.loads(line) for line in received.decode("utf-8").splitlines() if line.strip()]
-                self.assertGreaterEqual(len(frames), 1)
-                seqs = [f["seq"] for f in frames]
-                self.assertEqual(seqs, list(range(1, len(frames) + 1)))
-                self.assertEqual(frames[-1]["cmd"], "revoke")
-                self.assertTrue(frames[-1]["lock"])
-                for f in frames[:-1]:
-                    self.assertEqual(f["cmd"], "lease")
-            finally:
-                client.stop()
-                client.thread.join(1.0)
-                srv.close()
-
-    def test_stale_unpause_and_lease_rejected_after_lock_generation_advance(self):
+    def test_stale_unpause_rejected_after_lock_generation_advance(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "events.sock")
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -608,8 +519,6 @@ class EngineTests(unittest.TestCase):
                 stale_lines = [
                     json.dumps({"cmd": "pause", "value": False, "lockGen": 0}),
                     json.dumps({"cmd": "pause", "value": False}),
-                    json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0}),
-                    json.dumps({"cmd": "lease", "unlocked": True}),
                 ]
                 engine.serve(stale_lines, mixer, relay, events.append)
                 self.assertTrue(mixer.paused)
@@ -629,16 +538,14 @@ class EngineTests(unittest.TestCase):
                 while relay.sock is None and time.monotonic() < deadline:
                     time.sleep(0.01)
 
-                engine.serve([json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0})], mixer, relay, events.append)
-                with self.assertRaises(socket.timeout):
-                    conn.recv(1024)
+                events.clear()
+                engine.serve([json.dumps({"cmd": "pause", "value": True, "locked": True})], mixer, relay, events.append)
+                self.assertTrue(any(e.get("evt") == "lockGen" and e.get("lockGen") == 2 for e in events))
+                self.assertEqual(conn.recv(1024), b"")
 
-                engine.serve([json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 1})], mixer, relay, events.append)
-                conn.settimeout(2.0)
-                self.assertEqual(
-                    json.loads(conn.recv(1024).decode("utf-8").strip()),
-                    {"cmd": "lease", "unlocked": True, "seq": 1},
-                )
+                events.clear()
+                engine.serve([json.dumps({"cmd": "pause", "value": True, "locked": True})], mixer, relay, events.append)
+                self.assertFalse(any(e.get("evt") == "lockGen" for e in events))
                 conn.close()
             finally:
                 relay.stop()
@@ -660,16 +567,10 @@ class EngineTests(unittest.TestCase):
             relay.start()
             try:
                 conn, _ = srv.accept()
-                conn.settimeout(2.0)
+                conn.settimeout(0.2)
                 deadline = time.monotonic() + 2.0
                 while relay.sock is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-
-                engine.serve([json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0})], mixer, relay, events.append)
-                self.assertEqual(
-                    json.loads(conn.recv(1024).decode("utf-8").strip()),
-                    {"cmd": "lease", "unlocked": True, "seq": 1},
-                )
 
                 events.clear()
                 engine.serve(
@@ -677,15 +578,10 @@ class EngineTests(unittest.TestCase):
                         json.dumps({"cmd": "pause", "value": False, "lockGen": 0}),
                         json.dumps({"cmd": "rescan"}),
                         json.dumps({"cmd": "pause", "value": False, "lockGen": 0}),
-                        json.dumps({"cmd": "lease", "unlocked": True, "lockGen": 0}),
                     ],
                     mixer,
                     relay,
                     events.append,
-                )
-                self.assertEqual(
-                    json.loads(conn.recv(1024).decode("utf-8").strip()),
-                    {"cmd": "lease", "unlocked": True, "seq": 2},
                 )
                 srv.settimeout(0.2)
                 with self.assertRaises(socket.timeout):

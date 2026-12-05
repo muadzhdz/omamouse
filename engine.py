@@ -861,7 +861,6 @@ class RelayClient:
         self.lock = threading.Lock()
         self.stopping = False
         self.paused = False
-        self.control_seq = 0
         self.lock_generation = 0
         self.force_rescan = threading.Event()
         self.last_report = None
@@ -870,14 +869,6 @@ class RelayClient:
 
     def start(self):
         self.thread.start()
-
-    def _send_control(self, sock, payload):
-        if sock is None:
-            return
-        try:
-            sock.sendall(payload)
-        except OSError:
-            pass
 
     def _set_mixer_paused(self, paused):
         if hasattr(self.mixer, "set_paused"):
@@ -890,56 +881,30 @@ class RelayClient:
         with self.lock:
             return self.lock_generation
 
-    def on_lock_transition(self):
+    def _close_sock(self, sock):
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    def on_lock_transition(self, only_if_active=False):
         with self.lock:
-            self.lock_generation += 1
-            gen = self.lock_generation
+            advanced = None
+            if not only_if_active or not self.paused or self.sock is not None:
+                self.lock_generation += 1
+                advanced = self.lock_generation
             self.paused = True
             self._set_mixer_paused(True)
-            self.control_seq += 1
             sock = self.sock
             self.sock = None
-            if sock is not None:
-                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
-                self._send_control(sock, payload)
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-        self.force_rescan.set()
-        return gen
-
-    def grant_lease(self, lock_gen=None):
-        with self.lock:
-            if self.paused or self.stopping or self.sock is None or not self._valid_lock_gen(lock_gen):
-                return False
-            self.control_seq += 1
-            payload = (json.dumps({"cmd": "lease", "unlocked": True, "seq": self.control_seq}) + "\n").encode("utf-8")
-            self._send_control(self.sock, payload)
-            return True
-
-    def revoke_lease(self, lock=False):
-        advanced = None
-        with self.lock:
-            if lock:
-                if not self.paused or self.sock is not None:
-                    self.lock_generation += 1
-                    advanced = self.lock_generation
-                self.paused = True
-                self._set_mixer_paused(True)
-            self.control_seq += 1
-            sock = self.sock
-            if lock:
-                self.sock = None
-            if sock is not None:
-                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": bool(lock)}) + "\n").encode("utf-8")
-                self._send_control(sock, payload)
-                if lock:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
-        if lock:
+            self._close_sock(sock)
+        if advanced is not None:
             self.force_rescan.set()
         return advanced
 
@@ -959,16 +924,9 @@ class RelayClient:
                     self.lock_generation += 1
                 self.paused = True
                 self._set_mixer_paused(True)
-                self.control_seq += 1
                 sock = self.sock
                 self.sock = None
-                if sock is not None:
-                    payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
-                    self._send_control(sock, payload)
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
+                self._close_sock(sock)
                 wake = True
         if wake:
             self.force_rescan.set()
@@ -980,16 +938,9 @@ class RelayClient:
     def stop(self):
         with self.lock:
             self.stopping = True
-            self.control_seq += 1
             sock = self.sock
             self.sock = None
-            if sock is not None:
-                payload = (json.dumps({"cmd": "revoke", "seq": self.control_seq, "lock": True}) + "\n").encode("utf-8")
-                self._send_control(sock, payload)
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+            self._close_sock(sock)
         self.force_rescan.set()
 
     def _emit_devices(self, count, names, permission_denied):
@@ -1053,7 +1004,6 @@ class RelayClient:
                 gen = self.lock_generation
                 if connected:
                     self.sock = sock
-                    self.control_seq = 0
             if not connected:
                 try:
                     sock.close()
@@ -1198,19 +1148,15 @@ def serve(lines, mixer, watcher, emit, loader=None):
                 mixer.set_volumes(msg.get("click"), msg.get("scroll"))
             elif cmd == "pause":
                 paused = msg.get("value") is True
-                if hasattr(watcher, "set_paused"):
-                    watcher.set_paused(paused, lock=msg.get("locked") is True, lock_gen=msg.get("lockGen"))
+                locked_flag = msg.get("locked") is True
+                if paused and locked_flag and hasattr(watcher, "on_lock_transition"):
+                    gen = watcher.on_lock_transition(only_if_active=True)
+                    if gen is not None:
+                        emit({"evt": "lockGen", "lockGen": gen})
+                elif hasattr(watcher, "set_paused"):
+                    watcher.set_paused(paused, lock=locked_flag, lock_gen=msg.get("lockGen"))
                 else:
                     mixer.set_paused(paused)
-            elif cmd == "lease":
-                if msg.get("unlocked") is True:
-                    if hasattr(watcher, "grant_lease"):
-                        watcher.grant_lease(lock_gen=msg.get("lockGen"))
-                else:
-                    if hasattr(watcher, "revoke_lease"):
-                        advanced = watcher.revoke_lease(lock=msg.get("locked") is True)
-                        if advanced is not None:
-                            emit({"evt": "lockGen", "lockGen": advanced})
             elif cmd == "audition" and isinstance(msg.get("event"), str):
                 mixer.trigger(msg["event"], preview=True)
             elif cmd == "cancelPreview":
