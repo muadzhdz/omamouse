@@ -22,10 +22,14 @@ SEATS_DIR = "/run/systemd/seats"
 SESSIONS_DIR = "/run/systemd/sessions"
 PROC_ROOT = "/proc"
 OMARCHY_PATH = "/usr/share/omarchy"
+HYPRLAND_BIN = "/usr/bin/Hyprland"
+QUICKSHELL_BIN = "/usr/bin/quickshell"
+BASH_BIN = "/usr/bin/bash"
 POLL_S = 0.25
 PROBE_TIMEOUT_S = 0.5
 MAX_CLIENTS = 4
 MAX_MONITORS_BYTES = 262144
+MAX_PROC_BYTES = 65536
 MAX_SHELL_LOG_LINE = 8192
 
 PEERCRED_STRUCT = struct.Struct("3i")
@@ -33,6 +37,17 @@ SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 BUS_NAME_RE = re.compile(r"^:[0-9]+\.[0-9]+$")
 SHELL_LOCK_RE = re.compile(r"\bDEBUG qml: omarchy lock \S+ (.+)$")
 GRAPHICAL_TYPES = frozenset(("wayland", "x11"))
+FORBIDDEN_SHELL_ENV = frozenset((
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG_OUTPUT",
+    "QML_IMPORT_PATH",
+    "QML2_IMPORT_PATH",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QS_CONFIG_PATH",
+))
 
 PR_SET_NO_NEW_PRIVS = 38
 PR_CAP_AMBIENT = 47
@@ -254,12 +269,268 @@ def _peer_cred(sock):
     return pid, uid
 
 
-def _exe_matches(pid, expected_basenames, proc_root=PROC_ROOT):
+def _is_root_owned_readonly(path, expect_dir=False, require_root_uid=True):
     try:
-        exe = os.readlink(os.path.join(proc_root, str(pid), "exe"))
+        real = os.path.realpath(path)
+        st = os.stat(real)
+    except OSError:
+        return None
+    if expect_dir:
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            return None
+    if require_root_uid and st.st_uid != 0:
+        return None
+    if (st.st_mode & 0o022) != 0:
+        return None
+    return real, st
+
+
+def _verify_installed_binary(pid, installed_path, proc_root=PROC_ROOT, require_root_uid=True):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    expected = _is_root_owned_readonly(installed_path, expect_dir=False, require_root_uid=require_root_uid)
+    if expected is None:
+        return False
+    expected_real, expected_st = expected
+    exe_link = os.path.join(proc_root, str(pid), "exe")
+    try:
+        target = os.readlink(exe_link)
+        if target.endswith(" (deleted)") or os.path.realpath(target) != expected_real:
+            return False
+        exe_st = os.stat(exe_link)
     except OSError:
         return False
-    return os.path.basename(exe) in expected_basenames
+    return exe_st.st_dev == expected_st.st_dev and exe_st.st_ino == expected_st.st_ino
+
+
+def _read_proc_bytes(pid, name, proc_root=PROC_ROOT, limit=MAX_PROC_BYTES):
+    path = os.path.join(proc_root, str(pid), name)
+    fd = -1
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        os.set_blocking(fd, True)
+        buf = bytearray()
+        while len(buf) < limit:
+            chunk = os.read(fd, min(16384, limit - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _parse_proc_status(raw_bytes):
+    if not raw_bytes:
+        return None, -1, -1
+    uid_vals = None
+    ppid = -1
+    tracer_pid = -1
+    for line in raw_bytes.decode("utf-8", "replace").splitlines():
+        if line.startswith("Uid:"):
+            uid_vals = line.split()[1:5]
+        elif line.startswith("PPid:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    ppid = int(parts[1])
+                except ValueError:
+                    ppid = -1
+        elif line.startswith("TracerPid:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    tracer_pid = int(parts[1])
+                except ValueError:
+                    tracer_pid = -1
+    return uid_vals, ppid, tracer_pid
+
+
+def _verify_proc_uid_and_untraced(pid, uid, proc_root=PROC_ROOT):
+    uid_vals, ppid, tracer_pid = _parse_proc_status(_read_proc_bytes(pid, "status", proc_root=proc_root, limit=8192))
+    if not uid_vals or len(uid_vals) < 4 or any(v != str(uid) for v in uid_vals):
+        return None
+    if tracer_pid != 0 or ppid <= 0:
+        return None
+    return ppid
+
+
+def parse_hyprland_omarchy_layer_pids(raw_text):
+    try:
+        layers = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return frozenset()
+    if not isinstance(layers, dict):
+        return frozenset()
+    pids = set()
+    for mon_data in layers.values():
+        if not isinstance(mon_data, dict):
+            continue
+        levels = mon_data.get("levels")
+        if not isinstance(levels, dict):
+            continue
+        for items in levels.values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                ns = item.get("namespace")
+                pid = item.get("pid")
+                if isinstance(ns, str) and ns.startswith("omarchy-") and isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
+                    pids.add(pid)
+    return frozenset(pids)
+
+
+def _query_hyprland_socket(hypr_sock, controller_pid, uid, command_bytes, peer_check):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        s.connect(hypr_sock)
+        peer_pid, peer_uid = peer_check(s)
+        if peer_pid != controller_pid or peer_uid != uid:
+            return None
+        s.sendall(command_bytes)
+        buf = bytearray()
+        while len(buf) < MAX_MONITORS_BYTES:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return buf.decode("utf-8", "replace")
+    except OSError:
+        return None
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def verify_installed_hyprland(
+    controller_pid,
+    uid,
+    proc_root=PROC_ROOT,
+    hyprland_bin=HYPRLAND_BIN,
+    require_root_uid=True,
+):
+    if not _verify_installed_binary(controller_pid, hyprland_bin, proc_root=proc_root, require_root_uid=require_root_uid):
+        return False
+    return _verify_proc_uid_and_untraced(controller_pid, uid, proc_root=proc_root) is not None
+
+
+def verify_installed_omarchy_shell(
+    qs_pid,
+    uid,
+    controller_pid,
+    layer_pids,
+    proc_root=PROC_ROOT,
+    omarchy_path=OMARCHY_PATH,
+    quickshell_bin=QUICKSHELL_BIN,
+    bash_bin=BASH_BIN,
+    require_root_uid=True,
+):
+    if not isinstance(qs_pid, int) or qs_pid <= 1 or qs_pid not in layer_pids:
+        return False
+    if not _verify_installed_binary(qs_pid, quickshell_bin, proc_root=proc_root, require_root_uid=require_root_uid):
+        return False
+
+    omarchy_info = _is_root_owned_readonly(omarchy_path, expect_dir=True, require_root_uid=require_root_uid)
+    if omarchy_info is None:
+        return False
+    omarchy_real, _ = omarchy_info
+    shell_info = _is_root_owned_readonly(os.path.join(omarchy_real, "shell"), expect_dir=True, require_root_uid=require_root_uid)
+    if shell_info is None:
+        return False
+    shell_real, _ = shell_info
+    if _is_root_owned_readonly(os.path.join(shell_real, "shell.qml"), expect_dir=False, require_root_uid=require_root_uid) is None:
+        return False
+    launcher_info = _is_root_owned_readonly(
+        os.path.join(omarchy_real, "bin", "omarchy-launch-shell"),
+        expect_dir=False,
+        require_root_uid=require_root_uid,
+    )
+    if launcher_info is None:
+        return False
+    launcher_real, _ = launcher_info
+
+    qs_ppid = _verify_proc_uid_and_untraced(qs_pid, uid, proc_root=proc_root)
+    if qs_ppid is None or qs_ppid <= 1:
+        return False
+
+    raw_cmd = _read_proc_bytes(qs_pid, "cmdline", proc_root=proc_root, limit=8192)
+    if not raw_cmd:
+        return False
+    argv = [a.decode("utf-8", "replace") for a in raw_cmd.split(b"\x00") if a]
+    if len(argv) < 3:
+        return False
+    path_args = []
+    idx = 1
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg in ("-c", "--config") or arg.startswith("--config="):
+            return False
+        if arg in ("-p", "--path"):
+            if idx + 1 >= len(argv):
+                return False
+            path_args.append(argv[idx + 1])
+            idx += 2
+            continue
+        if arg.startswith("--path="):
+            path_args.append(arg.split("=", 1)[1])
+            idx += 1
+            continue
+        idx += 1
+    if not path_args or any(os.path.realpath(p) != shell_real for p in path_args):
+        return False
+
+    raw_env = _read_proc_bytes(qs_pid, "environ", proc_root=proc_root, limit=MAX_PROC_BYTES)
+    if not raw_env:
+        return False
+    for entry in raw_env.split(b"\x00"):
+        if not entry or b"=" not in entry:
+            continue
+        key_b, val_b = entry.split(b"=", 1)
+        key = key_b.decode("utf-8", "replace")
+        if key in FORBIDDEN_SHELL_ENV:
+            return False
+        if key == "OMARCHY_PATH":
+            val = val_b.decode("utf-8", "replace")
+            if os.path.realpath(val) != omarchy_real:
+                return False
+
+    hypr_cg = _read_proc_bytes(controller_pid, "cgroup", proc_root=proc_root, limit=4096)
+    qs_cg = _read_proc_bytes(qs_pid, "cgroup", proc_root=proc_root, limit=4096)
+    if not hypr_cg or not qs_cg or qs_cg.strip() != hypr_cg.strip():
+        return False
+
+    if not _verify_installed_binary(qs_ppid, bash_bin, proc_root=proc_root, require_root_uid=require_root_uid):
+        return False
+    parent_ppid = _verify_proc_uid_and_untraced(qs_ppid, uid, proc_root=proc_root)
+    if parent_ppid != controller_pid:
+        return False
+    parent_cg = _read_proc_bytes(qs_ppid, "cgroup", proc_root=proc_root, limit=4096)
+    if not parent_cg or parent_cg.strip() != hypr_cg.strip():
+        return False
+    parent_cmd = _read_proc_bytes(qs_ppid, "cmdline", proc_root=proc_root, limit=8192)
+    if not parent_cmd:
+        return False
+    p_argv = [a.decode("utf-8", "replace") for a in parent_cmd.split(b"\x00") if a]
+    if len(p_argv) < 2 or os.path.realpath(p_argv[1]) != launcher_real:
+        return False
+    return True
 
 
 def probe_compositor_and_shell(
@@ -268,13 +539,21 @@ def probe_compositor_and_shell(
     runtime_dir=None,
     proc_root=PROC_ROOT,
     omarchy_path=OMARCHY_PATH,
-    verify_exe_fn=None,
+    verify_hyprland_fn=None,
+    verify_shell_fn=None,
     verify_peer_fn=None,
 ):
     rt = runtime_dir or ("/run/user/%d" % uid)
-    exe_check = verify_exe_fn or (lambda p, names: _exe_matches(p, names, proc_root=proc_root))
+    hypr_check = verify_hyprland_fn or (
+        lambda p, u: verify_installed_hyprland(p, u, proc_root=proc_root)
+    )
+    shell_check = verify_shell_fn or (
+        lambda p, u, cpid, lpids: verify_installed_omarchy_shell(
+            p, u, cpid, lpids, proc_root=proc_root, omarchy_path=omarchy_path
+        )
+    )
     peer_check = verify_peer_fn or _peer_cred
-    if not exe_check(controller_pid, ("Hyprland",)):
+    if not hypr_check(controller_pid, uid):
         return "unknown", None
 
     hypr_sock = None
@@ -291,42 +570,36 @@ def probe_compositor_and_shell(
     if not hypr_sock or not wayland_display:
         return "unknown", None
 
-    comp_status = "unknown"
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(0.3)
-    try:
-        s.connect(hypr_sock)
-        peer_pid, peer_uid = peer_check(s)
-        if peer_pid != controller_pid or peer_uid != uid:
-            return "unknown", None
-        s.sendall(b"j/monitors")
-        buf = bytearray()
-        while len(buf) < MAX_MONITORS_BYTES:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf.extend(chunk)
-        comp_status = parse_hyprland_monitors_locked(buf.decode("utf-8", "replace"))
-    except OSError:
+    monitors_raw = _query_hyprland_socket(hypr_sock, controller_pid, uid, b"j/monitors", peer_check)
+    if monitors_raw is None:
         return "unknown", None
-    finally:
-        try:
-            s.close()
-        except OSError:
-            pass
-
+    comp_status = parse_hyprland_monitors_locked(monitors_raw)
     if comp_status != "unlocked":
         return comp_status, None
 
+    layers_raw = _query_hyprland_socket(hypr_sock, controller_pid, uid, b"j/layers", peer_check)
+    if layers_raw is None:
+        return "unknown", None
+    layer_pids = parse_hyprland_omarchy_layer_pids(layers_raw)
+    if not layer_pids:
+        return "unknown", None
+
     shell_id = hashlib.md5(("%s/shell\n%s" % (omarchy_path, wayland_display)).encode("utf-8")).hexdigest()[:16]
     shell_sock = os.path.join(rt, "omarchy-shell-%s.sock" % shell_id)
+    try:
+        sock_st = os.lstat(shell_sock)
+    except OSError:
+        return "unknown", None
+    if not stat.S_ISSOCK(sock_st.st_mode) or sock_st.st_uid != uid:
+        return "unknown", None
+
     qs_pid = None
     s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s2.settimeout(0.3)
     try:
         s2.connect(shell_sock)
         peer_pid, peer_uid = peer_check(s2)
-        if peer_uid != uid or not exe_check(peer_pid, ("quickshell",)):
+        if peer_uid != uid or not shell_check(peer_pid, uid, controller_pid, layer_pids):
             return "unknown", None
         qs_pid = peer_pid
         s2.sendall(b"lock\x1fisLocked\x1e")
