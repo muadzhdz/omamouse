@@ -10,7 +10,7 @@ No `input` group membership, no desktop-user `/dev/input` access, and no compile
 
 ## Requirements & Permissions
 
-- **Omarchy 4 (Quattro)** with `omarchy-shell`
+- **Omarchy 4 (Quattro)** with `omarchy-shell`. The stock `omarchy.lock` plugin and lock plugins cloned from it are both supported
 - **Python 3** (standard library only — no third-party Python packages and no compiled binaries)
 - **`libpulse-simple.so.0`** (provided by PipeWire on Omarchy)
 - **`ffmpeg`** (optional, already shipped with Omarchy, used only if custom user soundpacks contain OGG/MP3/FLAC)
@@ -159,6 +159,7 @@ Then run the verified setup block in [Requirements & Permissions](#requirements-
 - Select any soundpack to switch immediately and hear a click-and-scroll preview.
 - Toggle **Mute scroll** to silence scroll-wheel sounds and hide the scroll slider while keeping clicks active.
 - Adjust **Click** and **Scroll** volumes independently (`0–100%`).
+- If the panel shows **Needs pointer relay setup**, the lock verifier could not confirm the session is unlocked, so the relay stays off. Re-run the verified setup block in [Requirements & Permissions](#requirements--permissions) to install the current privileged files and restart both services, then reopen the panel.
 - Keyboard navigation inside the panel: `↑` / `↓` to move, `←` / `→` on sliders, `Enter` to select, `Esc` to close.
 
 ## Configure
