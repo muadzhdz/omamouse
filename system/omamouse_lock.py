@@ -544,6 +544,104 @@ def verify_installed_omarchy_shell(
     return True
 
 
+def _qstring_bytes(text):
+    raw = text.encode("utf-16-be")
+    return len(raw).to_bytes(4, "big") + raw
+
+
+def _proc_starttime(pid, proc_root=PROC_ROOT):
+    raw = _read_proc_bytes(pid, "stat", proc_root=proc_root, limit=4096)
+    if not raw:
+        return None
+    try:
+        rest = raw.decode("utf-8", "replace").rsplit(")", 1)[1].split()
+        return rest[19]
+    except (IndexError, ValueError):
+        return None
+
+
+def shell_ipc_lock_status(uid, qs_pid, runtime_dir, peer_check=None, expected_starttime=None, proc_root=PROC_ROOT):
+    # Fallback for lock plugins cloned from omarchy.lock: their plain
+    # IpcHandler is not registered on the shell socket, which replies SKIP,
+    # but it does answer on quickshell's own IPC socket. Connect to that
+    # socket by the verified shell PID and authenticate the peer with
+    # SO_PEERCRED before sending anything, so a replaced socket file or
+    # symlink in the user-writable runtime directory cannot spoof it.
+    peer_check = peer_check or _peer_cred
+    if expected_starttime is None or _proc_starttime(qs_pid, proc_root=proc_root) != expected_starttime:
+        return "unknown"
+    path = os.path.join(runtime_dir, "quickshell", "by-pid", str(qs_pid), "ipc.sock")
+    try:
+        real_path = os.path.realpath(path)
+        quickshell_dir = os.path.realpath(os.path.join(runtime_dir, "quickshell"))
+        if os.path.dirname(os.path.dirname(real_path)) != os.path.join(quickshell_dir, "by-id"):
+            return "unknown"
+        if os.path.basename(real_path) != "ipc.sock":
+            return "unknown"
+        sock_st = os.lstat(real_path)
+        if not stat.S_ISSOCK(sock_st.st_mode) or sock_st.st_uid != uid:
+            return "unknown"
+    except OSError:
+        return "unknown"
+    deadline = time.monotonic() + 0.3
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(max(0.01, deadline - time.monotonic()))
+        sock.connect(real_path)
+        peer_pid, peer_uid = peer_check(sock)
+        if peer_pid != qs_pid or peer_uid != uid:
+            return "unknown"
+        # QDataStream variant tag 3 (StringCallCommand), then target,
+        # function, and an empty argument vector.
+        sock.settimeout(max(0.01, deadline - time.monotonic()))
+        sock.sendall(
+            b"\x03" + _qstring_bytes("lock") + _qstring_bytes("isLocked") + (0).to_bytes(4, "big")
+        )
+        buf = bytearray()
+        while len(buf) < 6:
+            if time.monotonic() >= deadline:
+                return "unknown"
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
+            chunk = sock.recv(64)
+            if not chunk:
+                return "unknown"
+            buf.extend(chunk)
+        # StringCallResponse tag 5 (Completed), isVoid byte, QString value.
+        if buf[0] != 5 or buf[1] != 0:
+            return "unknown"
+        value_len = int.from_bytes(buf[2:6], "big")
+        if value_len not in (8, 10):
+            return "unknown"
+        while len(buf) < 6 + value_len:
+            if time.monotonic() >= deadline:
+                return "unknown"
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
+            chunk = sock.recv(64)
+            if not chunk:
+                return "unknown"
+            buf.extend(chunk)
+        if len(buf) != 6 + value_len:
+            return "unknown"
+        try:
+            value = bytes(buf[6:]).decode("utf-16-be", "strict")
+        except UnicodeDecodeError:
+            return "unknown"
+        if _proc_starttime(qs_pid, proc_root=proc_root) != expected_starttime:
+            return "unknown"
+        if value == "true":
+            return "locked"
+        if value == "false":
+            return "unlocked"
+        return "unknown"
+    except OSError:
+        return "unknown"
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def probe_compositor_and_shell(
     uid,
     controller_pid,
@@ -553,6 +651,7 @@ def probe_compositor_and_shell(
     verify_hyprland_fn=None,
     verify_shell_fn=None,
     verify_peer_fn=None,
+    shell_ipc_fn=None,
 ):
     rt = runtime_dir or ("/run/user/%d" % uid)
     hypr_check = verify_hyprland_fn or (
@@ -613,12 +712,19 @@ def probe_compositor_and_shell(
         if peer_uid != uid or not shell_check(peer_pid, uid, controller_pid, layer_pids):
             return "unknown", None
         qs_pid = peer_pid
+        qs_starttime = _proc_starttime(qs_pid, proc_root=proc_root)
         s2.sendall(b"lock\x1fisLocked\x1e")
         resp = s2.recv(256)
         if resp == b"OK\x1ftrue\x1e":
             return "locked", qs_pid
         if resp == b"OK\x1ffalse\x1e":
             return "unlocked", qs_pid
+        if resp == b"SKIP\x1e":
+            fallback = shell_ipc_fn or (
+                lambda: shell_ipc_lock_status(uid, qs_pid, rt, peer_check=peer_check, expected_starttime=qs_starttime, proc_root=proc_root)
+            )
+            status = fallback()
+            return (status if status in ("locked", "unlocked") else "unknown"), qs_pid
         return "unknown", qs_pid
     except OSError:
         return "unknown", None

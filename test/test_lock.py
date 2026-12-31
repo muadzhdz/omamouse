@@ -178,6 +178,33 @@ class LockBrokerTests(unittest.TestCase):
                 self.assertEqual(status, "locked")
                 self.assertEqual(qs_pid, 2654)
 
+                # A cloned lock plugin answers SKIP on the shell socket;
+                # the qs ipc fallback decides, and only on SKIP.
+                shell_reply[0] = b"SKIP\x1e"
+                status, qs_pid = omamouse_lock.probe_compositor_and_shell(
+                    cur_uid,
+                    2336,
+                    runtime_dir=rt,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
+                    verify_peer_fn=fake_peer,
+                    shell_ipc_fn=lambda: "unlocked",
+                )
+                self.assertEqual(status, "unlocked")
+                self.assertEqual(qs_pid, 2654)
+
+                status, qs_pid = omamouse_lock.probe_compositor_and_shell(
+                    cur_uid,
+                    2336,
+                    runtime_dir=rt,
+                    verify_hyprland_fn=fake_hypr_ok,
+                    verify_shell_fn=fake_shell_ok,
+                    verify_peer_fn=fake_peer,
+                    shell_ipc_fn=lambda: "unknown",
+                )
+                self.assertEqual(status, "unknown")
+                self.assertEqual(qs_pid, 2654)
+
                 shell_reply[0] = b"OK\x1ffalse\x1e"
                 hypr_monitors_reply[0] = b'[{"id":0,"solitaryBlockedBy":["LOCK"]}]'
                 status, qs_pid = omamouse_lock.probe_compositor_and_shell(
@@ -230,6 +257,110 @@ class LockBrokerTests(unittest.TestCase):
                 stop_evt.set()
                 t1.join(1.0)
                 t2.join(1.0)
+
+    def test_shell_ipc_fallback_authenticates_peer_and_parses_reply(self):
+        with tempfile.TemporaryDirectory() as rt:
+            cur_uid = os.getuid()
+            ipc_dir = os.path.join(rt, "quickshell", "by-id", "testinstance")
+            os.makedirs(ipc_dir)
+            os.makedirs(os.path.join(rt, "quickshell", "by-pid"))
+            os.symlink(ipc_dir, os.path.join(rt, "quickshell", "by-pid", "2654"))
+            ipc_path = os.path.join(ipc_dir, "ipc.sock")
+            proc_root = os.path.join(rt, "proc")
+            os.makedirs(os.path.join(proc_root, "2654"))
+            with open(os.path.join(proc_root, "2654", "stat"), "w", encoding="utf-8") as fp:
+                fp.write("2654 (quickshell) " + " ".join(["S"] + ["0"] * 18 + ["424242"]) + "\n")
+            reply = [b"\x05\x00" + omamouse_lock._qstring_bytes("false")]
+            requests = []
+            stop_evt = threading.Event()
+
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(ipc_path)
+            srv.listen(4)
+            srv.settimeout(0.05)
+
+            def serve():
+                try:
+                    while not stop_evt.is_set():
+                        try:
+                            conn, _ = srv.accept()
+                        except socket.timeout:
+                            continue
+                        with conn:
+                            conn.settimeout(0.5)
+                            try:
+                                requests.append(conn.recv(256))
+                                conn.sendall(reply[0])
+                            except OSError:
+                                pass
+                finally:
+                    srv.close()
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                status = omamouse_lock.shell_ipc_lock_status(
+                    cur_uid, 2654, rt, peer_check=lambda sock: (2654, cur_uid), expected_starttime="424242", proc_root=proc_root
+                )
+                self.assertEqual(status, "unlocked")
+                self.assertEqual(
+                    requests[0],
+                    b"\x03"
+                    + omamouse_lock._qstring_bytes("lock")
+                    + omamouse_lock._qstring_bytes("isLocked")
+                    + (0).to_bytes(4, "big"),
+                )
+
+                reply[0] = b"\x05\x00" + omamouse_lock._qstring_bytes("true")
+                status = omamouse_lock.shell_ipc_lock_status(
+                    cur_uid, 2654, rt, peer_check=lambda sock: (2654, cur_uid), expected_starttime="424242", proc_root=proc_root
+                )
+                self.assertEqual(status, "locked")
+
+                # A replaced socket answering from another process fails
+                # closed and is never even sent the request.
+                before = len(requests)
+                status = omamouse_lock.shell_ipc_lock_status(
+                    cur_uid, 2654, rt, peer_check=lambda sock: (9999, cur_uid), expected_starttime="424242", proc_root=proc_root
+                )
+                self.assertEqual(status, "unknown")
+                self.assertEqual(len(requests), before)
+
+                # Malformed replies fail closed.
+                for bad in (
+                    b"\x02",
+                    b"\x05\x01" + omamouse_lock._qstring_bytes("false"),
+                    b"\x05\x00" + omamouse_lock._qstring_bytes("maybe"),
+                    b"\x05\x00" + omamouse_lock._qstring_bytes("false") + b"extra",
+                ):
+                    reply[0] = bad
+                    status = omamouse_lock.shell_ipc_lock_status(
+                        cur_uid, 2654, rt, peer_check=lambda sock: (2654, cur_uid), expected_starttime="424242", proc_root=proc_root
+                    )
+                    self.assertEqual(status, "unknown", bad)
+                # Start-time mismatch (PID reuse) and missing start time
+                # fail closed without sending the request.
+                before = len(requests)
+                for expected in ("999999", None):
+                    status = omamouse_lock.shell_ipc_lock_status(
+                        cur_uid, 2654, rt, peer_check=lambda sock: (2654, cur_uid),
+                        expected_starttime=expected, proc_root=proc_root,
+                    )
+                    self.assertEqual(status, "unknown")
+                self.assertEqual(len(requests), before)
+
+                # A symlink escaping the quickshell instance directory
+                # fails closed.
+                os.remove(os.path.join(rt, "quickshell", "by-pid", "2654"))
+                os.symlink(rt, os.path.join(rt, "quickshell", "by-pid", "2654"))
+                status = omamouse_lock.shell_ipc_lock_status(
+                    cur_uid, 2654, rt, peer_check=lambda sock: (2654, cur_uid),
+                    expected_starttime="424242", proc_root=proc_root,
+                )
+                self.assertEqual(status, "unknown")
+            finally:
+                stop_evt.set()
+                thread.join(1.0)
 
     def test_verify_installed_omarchy_shell_rejects_spoofed_binaries_configs_and_env(self):
         with tempfile.TemporaryDirectory() as tmp:
